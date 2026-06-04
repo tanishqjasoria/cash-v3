@@ -419,8 +419,10 @@ contract CashModuleCore is CashModuleStorageContract {
         for (uint256 i = 0; i < tokens.length; i++) {
             if (!_isBorrowToken($.debtManager, tokens[i])) revert UnsupportedToken();
             amounts[i] = $.debtManager.convertUsdToCollateralToken(tokens[i], amountsInUsd[i]);
-            if (IERC20(tokens[i]).balanceOf(safe) < amounts[i]) revert InsufficientBalance();
-            
+            uint256 _bal = IERC20(tokens[i]).balanceOf(safe);
+            uint256 _held = getDebitHoldReservation(safe, tokens[i]);
+            if (amounts[i] + _held > _bal) revert InsufficientBalance();
+
             _cancelWithdrawalRequestIfNecessary(safe, tokens[i], amounts[i]);
         }
 

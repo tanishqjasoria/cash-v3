@@ -3,10 +3,13 @@ pragma solidity ^0.8.28;
 
 import { ICashModule, Mode } from "../../../../src/interfaces/ICashModule.sol";
 import { IPendingHolds, Hold, HoldStatus } from "../../../../src/interfaces/IPendingHolds.sol";
+import { CashVerificationLib } from "../../../../src/libraries/CashVerificationLib.sol";
 import { SpendingLimitLib } from "../../../../src/libraries/SpendingLimitLib.sol";
-import { CashModuleTestSetup } from "./CashModuleTestSetup.t.sol";
+import { CashModuleTestSetup, MessageHashUtils } from "./CashModuleTestSetup.t.sol";
 
 contract PendingHoldsTest is CashModuleTestSetup {
+    using MessageHashUtils for bytes32;
+
     function test_aggregates_defaultToZero() public view {
         assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
         assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);
@@ -224,5 +227,42 @@ contract PendingHoldsTest is CashModuleTestSetup {
         assertEq(cashLens.getUserCollateralForToken(address(safe), address(usdc)), 0);
         // and maxBorrow must be computable (no revert)
         debtManager.getMaxBorrowAmount(address(safe), true);
+    }
+
+    function test_withdrawalCannotDrainHeldTokens() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a = keccak256("w");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(1000e6));
+
+        // Build owner-quorum signatures up front so the reverting call is the immediate next call.
+        address[] memory tokens = _oneAddr(address(usdc));
+        uint256[] memory amounts = _oneUint(1000e6);
+        bytes32 digestHash = keccak256(abi.encodePacked(CashVerificationLib.REQUEST_WITHDRAWAL_METHOD, block.chainid, address(safe), safe.nonce(), abi.encode(tokens, amounts, withdrawRecipient))).toEthSignedMessageHash();
+
+        (uint8 v1, bytes32 r1, bytes32 s1) = vm.sign(owner1Pk, digestHash);
+        (uint8 v2, bytes32 r2, bytes32 s2) = vm.sign(owner2Pk, digestHash);
+
+        address[] memory signers = new address[](2);
+        signers[0] = owner1;
+        signers[1] = owner2;
+
+        bytes[] memory signatures = new bytes[](2);
+        signatures[0] = abi.encodePacked(r1, s1, v1);
+        signatures[1] = abi.encodePacked(r2, s2, v2);
+
+        // an owner-quorum withdrawal for the full balance must now revert (held)
+        vm.expectRevert(ICashModule.InsufficientBalance.selector);
+        cashModule.requestWithdrawal(address(safe), tokens, amounts, withdrawRecipient, signers, signatures);
+    }
+
+    function test_withdrawalAllowedForUnheldPortion() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a = keccak256("w2");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(400e6));
+        // withdrawing 600 (= 1000 - 400 held) should succeed
+        _requestWithdrawal(_oneAddr(address(usdc)), _oneUint(600e6), withdrawRecipient);
+        assertEq(cashModule.getPendingWithdrawalAmount(address(safe), address(usdc)), 600e6);
     }
 }

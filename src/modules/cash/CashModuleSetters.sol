@@ -312,7 +312,10 @@ contract CashModuleSetters is CashModuleHolds {
         uint256 len = tokens.length;
         if (len != amounts.length) revert ArrayLengthMismatch();
         for (uint256 i = 0; i < len;) {
-            if (IERC20(tokens[i]).balanceOf(safe) < amounts[i]) revert InsufficientBalance();
+            uint256 bal = IERC20(tokens[i]).balanceOf(safe);
+            uint256 reserved = _pendingWithdrawalAmount(safe, tokens[i]) + getDebitHoldReservation(safe, tokens[i]);
+            uint256 available = reserved > bal ? 0 : bal - reserved;
+            if (amounts[i] > available) revert InsufficientBalance();
 
             unchecked {
                 ++i;

@@ -296,8 +296,10 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
     function _cancelWithdrawalRequestIfNecessary(address safe, address token, uint256 amount) internal {
         SafeCashConfig storage safeCashConfig = _getCashModuleStorage().safeCashConfig[safe];
         uint256 balance = IERC20(token).balanceOf(safe);
+        uint256 held = getDebitHoldReservation(safe, token);
+        uint256 spendable = held > balance ? 0 : balance - held;
 
-        if (amount > balance) revert InsufficientBalance();
+        if (amount > spendable) revert InsufficientBalance();
 
         uint256 len = safeCashConfig.pendingWithdrawalRequest.tokens.length;
         uint256 tokenIndex = len;
@@ -314,7 +316,7 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         // If the token does not exist in withdrawal request, return
         if (tokenIndex == len) return;
 
-        if (amount + safeCashConfig.pendingWithdrawalRequest.amounts[tokenIndex] > balance) {
+        if (amount + safeCashConfig.pendingWithdrawalRequest.amounts[tokenIndex] > spendable) {
             _cancelOldWithdrawal(safe);
         }
     }
@@ -398,6 +400,19 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
             if (msg.sender != $$.pendingWithdrawalRequest.recipient) revert OnlyModuleThatRequestedCanWithdraw();
         }
         _areAssetsWithdrawable($, $$.pendingWithdrawalRequest.tokens);
+
+        // Re-validate the request against current debit-hold reservations
+        {
+            uint256 wlen = $$.pendingWithdrawalRequest.tokens.length;
+            for (uint256 k = 0; k < wlen;) {
+                address wt = $$.pendingWithdrawalRequest.tokens[k];
+                uint256 wbal = IERC20(wt).balanceOf(safe);
+                uint256 wheld = getDebitHoldReservation(safe, wt);
+                uint256 wavail = wheld > wbal ? 0 : wbal - wheld;
+                if ($$.pendingWithdrawalRequest.amounts[k] > wavail) revert InsufficientBalance();
+                unchecked { ++k; }
+            }
+        }
 
         address recipient = $$.pendingWithdrawalRequest.recipient;
         uint256 len = $$.pendingWithdrawalRequest.tokens.length;
