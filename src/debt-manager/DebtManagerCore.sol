@@ -205,8 +205,21 @@ contract DebtManagerCore is DebtManagerStorageContract {
             }
         }
 
-        (, uint256 totalBorrowings) = borrowingOf(user);
+        uint256 totalBorrowings = _effectiveBorrowings(user);
         return (totalMaxBorrow, totalBorrowings);
+    }
+
+    /**
+     * @notice Total borrowings counted for capacity and health checks, including credit-mode holds
+     * @dev Credit holds are virtual borrowings reserved at card-auth time. They consume borrowing
+     *      capacity and count toward LTV health, but are intentionally excluded from `liquidatable`
+     *      and from interest accrual (a hold is not yet a realized debt).
+     * @param user Address of the user
+     * @return Effective borrowings in USD with 6 decimals
+     */
+    function _effectiveBorrowings(address user) internal view returns (uint256) {
+        (, uint256 totalBorrowings) = borrowingOf(user);
+        return totalBorrowings + ICashModule(etherFiDataProvider.getCashModule()).getCreditHeldUsd(user);
     }
 
     /**
@@ -215,8 +228,7 @@ contract DebtManagerCore is DebtManagerStorageContract {
      * @param user Address of the user to check
      */
     function ensureHealth(address user) public view {
-        (, uint256 totalBorrowings) = borrowingOf(user);
-        if (totalBorrowings > getMaxBorrowAmount(user, true)) revert AccountUnhealthy();
+        if (_effectiveBorrowings(user) > getMaxBorrowAmount(user, true)) revert AccountUnhealthy();
     }
 
     /**
@@ -226,9 +238,9 @@ contract DebtManagerCore is DebtManagerStorageContract {
      */
     function remainingBorrowingCapacityInUSD(address user) public view returns (uint256) {
         uint256 maxBorrowingAmount = getMaxBorrowAmount(user, true);
-        (, uint256 currentBorrowingWithInterest) = borrowingOf(user);
+        uint256 effective = _effectiveBorrowings(user);
 
-        return maxBorrowingAmount > currentBorrowingWithInterest ? maxBorrowingAmount - currentBorrowingWithInterest : 0;
+        return maxBorrowingAmount > effective ? maxBorrowingAmount - effective : 0;
     }
 
     /**

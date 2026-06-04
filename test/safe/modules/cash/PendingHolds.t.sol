@@ -265,4 +265,47 @@ contract PendingHoldsTest is CashModuleTestSetup {
         _requestWithdrawal(_oneAddr(address(usdc)), _oneUint(600e6), withdrawRecipient);
         assertEq(cashModule.getPendingWithdrawalAmount(address(safe), address(usdc)), 600e6);
     }
+
+    // ===== Task 3.1: credit holds count in DebtManager capacity/health, not liquidation =====
+
+    function test_creditHold_shrinksRemainingCapacity() public {
+        _enterCreditWithCapacity();
+        uint256 capBefore = debtManager.remainingBorrowingCapacityInUSD(address(safe));
+        assertGt(capBefore, 100e6); // sanity: enough headroom for the hold
+
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("cap1"), Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6));
+
+        uint256 capAfter = debtManager.remainingBorrowingCapacityInUSD(address(safe));
+        assertEq(capAfter, capBefore - 100e6);
+    }
+
+    function test_creditHold_notCountedInLiquidatable() public {
+        _enterCreditWithCapacity();
+        // No real debt; a credit hold near the full LTV budget must NOT make the account liquidatable.
+        uint256 cap = debtManager.remainingBorrowingCapacityInUSD(address(safe));
+        assertGt(cap, 0);
+
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("liq1"), Mode.Credit, _oneAddr(address(usdc)), _oneUint(cap));
+
+        assertEq(debtManager.remainingBorrowingCapacityInUSD(address(safe)), 0); // capacity exhausted by the hold
+        assertFalse(debtManager.liquidatable(address(safe)));                    // but NOT liquidatable (no real debt)
+    }
+
+    function test_creditHolds_compoundAgainstCapacity() public {
+        _enterCreditWithCapacity();
+        uint256 cap = debtManager.remainingBorrowingCapacityInUSD(address(safe));
+        assertGt(cap, 0);
+
+        // First hold consumes ~60% of capacity.
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("cmp1"), Mode.Credit, _oneAddr(address(usdc)), _oneUint((cap * 6) / 10));
+
+        // A second hold for ~50% of the ORIGINAL capacity must now exceed remaining headroom and revert,
+        // proving the first hold flows through _effectiveBorrowings into the capacity check createHold uses.
+        vm.prank(etherFiWallet);
+        vm.expectRevert(IPendingHolds.HoldInsufficientBorrowCapacity.selector);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("cmp2"), Mode.Credit, _oneAddr(address(usdc)), _oneUint((cap * 5) / 10));
+    }
 }
