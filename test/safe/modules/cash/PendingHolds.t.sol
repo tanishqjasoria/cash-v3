@@ -203,4 +203,26 @@ contract PendingHoldsTest is CashModuleTestSetup {
         vm.expectRevert(IPendingHolds.HoldExpired.selector);
         IPendingHolds(address(cashModule)).updateHold(address(safe), a, _oneAddr(address(usdc)), _oneUint(60e6));
     }
+
+    function test_debitHold_reducesCollateralAndMaxBorrow() public {
+        deal(address(usdc), address(safe), 1000e6);
+        uint256 maxBefore = debtManager.getMaxBorrowAmount(address(safe), true);
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("col"), Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        uint256 maxAfter = debtManager.getMaxBorrowAmount(address(safe), true);
+        assertLt(maxAfter, maxBefore); // held tokens no longer back borrowing
+    }
+
+    function test_debitHold_overBalanceClampsNotReverts() public {
+        deal(address(usdc), address(safe), 1000e6);
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("clamp"), Mode.Debit, _oneAddr(address(usdc)), _oneUint(1000e6));
+        // drop balance below the reservation
+        deal(address(usdc), address(safe), 999e6);
+        // these must NOT revert:
+        cashLens.getUserTotalCollateral(address(safe));
+        assertEq(cashLens.getUserCollateralForToken(address(safe), address(usdc)), 0);
+        // and maxBorrow must be computable (no revert)
+        debtManager.getMaxBorrowAmount(address(safe), true);
+    }
 }
