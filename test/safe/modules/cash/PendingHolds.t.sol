@@ -30,6 +30,37 @@ contract PendingHoldsTest is CashModuleTestSetup {
     function _oneAddr(address a) internal pure returns (address[] memory r) { r = new address[](1); r[0] = a; }
     function _oneUint(uint256 a) internal pure returns (uint256[] memory r) { r = new uint256[](1); r[0] = a; }
 
+    bytes32[] private _allAuthIds;
+
+    function _track(bytes32 authId) private {
+        for (uint256 i = 0; i < _allAuthIds.length; i++) if (_allAuthIds[i] == authId) return;
+        _allAuthIds.push(authId);
+    }
+
+    function _isActive(HoldStatus s) private pure returns (bool) {
+        return s == HoldStatus.Created || s == HoldStatus.Updated;
+    }
+
+    function _expectedDebitHeld(address token) private view returns (uint256 sum) {
+        for (uint256 i = 0; i < _allAuthIds.length; i++) {
+            Hold memory h = cashModule.getHold(_allAuthIds[i]);
+            if (h.mode != Mode.Debit || !_isActive(h.status)) continue;
+            for (uint256 j = 0; j < h.tokens.length; j++) if (h.tokens[j] == token) sum += h.amounts[j];
+        }
+    }
+
+    function _expectedCreditHeld() private view returns (uint256 sum) {
+        for (uint256 i = 0; i < _allAuthIds.length; i++) {
+            Hold memory h = cashModule.getHold(_allAuthIds[i]);
+            if (h.mode == Mode.Credit && _isActive(h.status)) sum += h.usdAmount;
+        }
+    }
+
+    function _assertAggregatesMatch() private view {
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), _expectedDebitHeld(address(usdc)), "debitHeld != sum-active-debit");
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), _expectedCreditHeld(), "creditHeldUsd != sum-active-credit");
+    }
+
     function test_createHold_debit_reservesTokensAndBumpsAggregate() public {
         vm.prank(_controller());
         cashModule.setDelays(1, 3600, 1, 7 days);
@@ -491,5 +522,67 @@ contract PendingHoldsTest is CashModuleTestSetup {
         (, uint256 debtAfter) = debtManager.borrowingOf(address(safe));
         assertApproxEqAbs(debtAfter - debtBefore, fit, 1e3);                 // borrowed the fitting amount
         assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
+
+    // ===== Task 6.1: O(1) aggregates always equal the Σ over currently-active holds =====
+
+    function test_invariant_aggregatesMatchActiveSum_lifecycle() public {
+        deal(address(usdc), address(safe), 5000e6);
+
+        // DEBIT phase (default mode). Multiple holds on usdc, then update / release / complete.
+        bytes32 a1 = keccak256("L1"); bytes32 a2 = keccak256("L2"); bytes32 a3 = keccak256("L3");
+        vm.startPrank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a1, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6)); _track(a1);
+        vm.stopPrank(); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).createHold(address(safe), a2, Mode.Debit, _oneAddr(address(usdc)), _oneUint(250e6)); _track(a2); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).createHold(address(safe), a3, Mode.Debit, _oneAddr(address(usdc)), _oneUint(75e6)); _track(a3); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).updateHold(address(safe), a2, _oneAddr(address(usdc)), _oneUint(150e6)); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).releaseHold(address(safe), a1); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).completeHold(address(safe), a3, keccak256("L3tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(75e6), _noCb()); _assertAggregatesMatch();
+        // a2 still active (150e6); a1 released, a3 completed -> debitHeld == 150e6 worth of tokens
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), debtManager.convertUsdToCollateralToken(address(usdc), 150e6));
+
+        // CREDIT phase.
+        _enterCreditWithCapacity();
+        bytes32 c1 = keccak256("LC1"); bytes32 c2 = keccak256("LC2");
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).createHold(address(safe), c1, Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6)); _track(c1); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).createHold(address(safe), c2, Mode.Credit, _oneAddr(address(usdc)), _oneUint(120e6)); _track(c2); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).updateHold(address(safe), c1, _oneAddr(address(usdc)), _oneUint(80e6)); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).releaseHold(address(safe), c2); _assertAggregatesMatch();
+        vm.prank(etherFiWallet); IPendingHolds(address(cashModule)).completeHold(address(safe), c1, keccak256("LC1tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(80e6), _noCb()); _assertAggregatesMatch();
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 0); // c1 completed, c2 released
+    }
+
+    /// forge-config: default.fuzz.runs = 64
+    function testFuzz_invariant_debitAggregateMatchesActiveSum(uint256 seed) public {
+        deal(address(usdc), address(safe), 5_000_000e6); // ample balance so balance never binds
+
+        bytes32[5] memory pool = [keccak256("F0"), keccak256("F1"), keccak256("F2"), keccak256("F3"), keccak256("F4")];
+
+        for (uint256 iter = 0; iter < 12; iter++) {
+            seed = uint256(keccak256(abi.encode(seed, iter)));
+            uint256 action = seed % 4;            // 0 create, 1 update, 2 release, 3 complete
+            uint256 slot = (seed >> 8) % 5;
+            uint256 amtUsd = ((seed >> 16) % 200 + 1) * 1e6; // 1e6 .. 200e6
+            bytes32 authId = pool[slot];
+            Hold memory h = cashModule.getHold(authId);
+            bool active = _isActive(h.status);
+
+            if (action == 0 && h.status == HoldStatus.None) {
+                vm.prank(etherFiWallet);
+                try IPendingHolds(address(cashModule)).createHold(address(safe), authId, Mode.Debit, _oneAddr(address(usdc)), _oneUint(amtUsd)) { _track(authId); } catch {}
+            } else if (action == 1 && active) {
+                vm.prank(etherFiWallet);
+                try IPendingHolds(address(cashModule)).updateHold(address(safe), authId, _oneAddr(address(usdc)), _oneUint(amtUsd)) {} catch {}
+            } else if (action == 2 && active) {
+                vm.prank(etherFiWallet);
+                try IPendingHolds(address(cashModule)).releaseHold(address(safe), authId) {} catch {}
+            } else if (action == 3 && active) {
+                vm.prank(etherFiWallet);
+                try IPendingHolds(address(cashModule)).completeHold(address(safe), authId, keccak256(abi.encode("ftx", slot, iter)), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(amtUsd), _noCb()) {} catch {}
+            }
+            // The O(1) aggregate must equal the recomputed sum after EVERY (attempted) action.
+            _assertAggregatesMatch();
+        }
     }
 }
