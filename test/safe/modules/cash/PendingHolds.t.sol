@@ -121,4 +121,49 @@ contract PendingHoldsTest is CashModuleTestSetup {
         vm.expectRevert(ICashModule.OnlyOneTokenAllowedInCreditMode.selector);
         IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("c3"), Mode.Credit, tokens, usd);
     }
+
+    function test_releaseHold_relayerFreesReservation() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a = keccak256("r1");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        assertGt(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+        assertEq(uint8(cashModule.getHold(a).status), uint8(HoldStatus.Released));
+    }
+
+    function test_releaseHold_permissionlessAfterExpiry() public {
+        deal(address(usdc), address(safe), 1000e6);
+        vm.prank(_controller());
+        cashModule.setDelays(1, 3600, 1, 1 days); // holdDuration = 1 day
+        bytes32 a = keccak256("r2");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+
+        // random address cannot release before expiry
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(IPendingHolds.HoldNotExpired.selector);
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
+
+        // after expiry, anyone can
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.prank(address(0xBEEF));
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+        assertEq(uint8(cashModule.getHold(a).status), uint8(HoldStatus.Released));
+    }
+
+    function test_releaseHold_revertsOnAlreadyResolved() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a = keccak256("r3");
+        vm.startPrank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
+        vm.expectRevert(IPendingHolds.HoldAlreadyResolved.selector);
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
+        vm.stopPrank();
+    }
 }

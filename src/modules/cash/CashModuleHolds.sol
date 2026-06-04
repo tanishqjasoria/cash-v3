@@ -85,6 +85,28 @@ contract CashModuleHolds is CashModuleStorageContract {
         $.cashEventEmitter.emitHoldCreated(safe, authId, mode, h.tokens, h.amounts, usdTotal, h.expiry);
     }
 
+    /**
+     * @notice Releases an open hold, freeing its reservation
+     * @dev The relayer (ETHER_FI_WALLET_ROLE) may release an open hold at any time. Anyone may
+     *      release it once it has expired (block.timestamp > h.expiry). Releasing reverses the
+     *      reservation via `_deactivate` and marks the hold Released.
+     * @param safe Address of the EtherFi Safe
+     * @param authId Authorization id of the hold to release
+     * @custom:throws HoldDoesNotExist if no hold exists for authId on this safe
+     * @custom:throws HoldAlreadyResolved if the hold is already Completed or Released
+     * @custom:throws HoldNotExpired if a non-relayer releases before expiry
+     */
+    function releaseHold(address safe, bytes32 authId) external whenNotPaused nonReentrant onlyEtherFiSafe(safe) {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+        Hold storage h = $.holds[authId];
+        if (h.status == HoldStatus.None || h.safe != safe) revert IPendingHolds.HoldDoesNotExist();
+        if (h.status == HoldStatus.Completed || h.status == HoldStatus.Released) revert IPendingHolds.HoldAlreadyResolved();
+        if (!roleRegistry().hasRole(ETHER_FI_WALLET_ROLE, msg.sender) && block.timestamp <= h.expiry) revert IPendingHolds.HoldNotExpired();
+        _deactivate($, authId);
+        h.status = HoldStatus.Released;
+        $.cashEventEmitter.emitHoldReleased(safe, authId);
+    }
+
     /// @dev DEBIT feasibility: new reservation must fit balance - pendingWithdrawal - existing debit holds.
     function _checkDebitFeasibility(address safe, address token, uint256 newTokenAmt) internal view {
         uint256 bal = IERC20(token).balanceOf(safe);
