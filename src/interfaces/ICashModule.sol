@@ -6,6 +6,7 @@ import { EnumerableSetLib } from "solady/utils/EnumerableSetLib.sol";
 import { IDebtManager } from "../interfaces/IDebtManager.sol";
 import { IEtherFiDataProvider } from "../interfaces/IEtherFiDataProvider.sol";
 import { IPriceProvider } from "../interfaces/IPriceProvider.sol";
+import { Hold } from "./IPendingHolds.sol";
 import { SpendingLimit, SpendingLimitLib } from "../libraries/SpendingLimitLib.sol";
 
 // /**
@@ -640,4 +641,9 @@ interface ICashModule {
      * @return SafeTiers Tier of the safe
      */
     function getSafeTier(address safe) external view returns (SafeTiers);
+
+    function getDebitHoldReservation(address safe, address token) external view returns (uint256);
+    function getCreditHeldUsd(address safe) external view returns (uint256);
+    function getHoldDuration() external view returns (uint64);
+    function getHold(bytes32 authId) external view returns (Hold memory);
 }

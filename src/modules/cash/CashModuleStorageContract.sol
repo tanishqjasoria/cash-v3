@@ -198,6 +198,56 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         return _getCashModuleStorage().debtManager;
     }
 
+    /// @notice DEBIT hold reservation for a (safe, token), token units. O(1).
+    function getDebitHoldReservation(address safe, address token) public view returns (uint256) {
+        return _getCashModuleStorage().debitHeld[safe][token];
+    }
+
+    /// @notice CREDIT hold virtual-borrow total for a safe, 6-dec USD. O(1).
+    function getCreditHeldUsd(address safe) public view returns (uint256) {
+        return _getCashModuleStorage().creditHeldUsd[safe];
+    }
+
+    /// @notice Hold duration in seconds.
+    function getHoldDuration() public view returns (uint64) {
+        return _getCashModuleStorage().holdDuration;
+    }
+
+    /// @notice Fetches a hold record.
+    function getHold(bytes32 authId) public view returns (Hold memory) {
+        return _getCashModuleStorage().holds[authId];
+    }
+
+    /// @dev Adds an active hold's reservation to the running aggregates and open-id set.
+    function _activate(CashModuleStorage storage $, bytes32 authId) internal {
+        Hold storage h = $.holds[authId];
+        if (h.mode == Mode.Credit) $.creditHeldUsd[h.safe] += h.usdAmount;
+        else {
+            uint256 len = h.tokens.length;
+            for (uint256 i = 0; i < len;) {
+                $.debitHeld[h.safe][h.tokens[i]] += h.amounts[i];
+                unchecked { ++i; }
+            }
+        }
+        $.openHoldUsdTotal[h.safe] += h.usdAmount;
+        $.openHoldIds[h.safe].add(authId);
+    }
+
+    /// @dev Removes a hold's reservation from the running aggregates and open-id set.
+    function _deactivate(CashModuleStorage storage $, bytes32 authId) internal {
+        Hold storage h = $.holds[authId];
+        if (h.mode == Mode.Credit) $.creditHeldUsd[h.safe] -= h.usdAmount;
+        else {
+            uint256 len = h.tokens.length;
+            for (uint256 i = 0; i < len;) {
+                $.debitHeld[h.safe][h.tokens[i]] -= h.amounts[i];
+                unchecked { ++i; }
+            }
+        }
+        $.openHoldUsdTotal[h.safe] -= h.usdAmount;
+        $.openHoldIds[h.safe].remove(authId);
+    }
+
     /**
      * @dev Cancels pending withdrawal requests for a Safe
      * @param safe Address of the EtherFi Safe
