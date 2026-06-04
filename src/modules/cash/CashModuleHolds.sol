@@ -184,4 +184,138 @@ contract CashModuleHolds is CashModuleStorageContract {
         uint256 effective = totalBorrowings + getCreditHeldUsd(safe) + usd;
         if (effective > $.debtManager.getMaxBorrowAmount(safe, true)) revert IPendingHolds.HoldInsufficientBorrowCapacity();
     }
+
+    /**
+     * @notice Settles a pending hold (card capture): releases the reservation and spends the final
+     *         amount in the hold's CAPTURED mode. Over/under-capture allowed.
+     * @dev Captured-mode (Variant 1): a Credit-authorized hold borrows at completion even if the safe
+     *      later switched to Debit, and vice-versa. The reservation is removed via `_deactivate` BEFORE
+     *      re-spending so the hold never blocks its own settlement (debit: frees held tokens; credit:
+     *      frees virtual-borrow capacity so the real borrow's health check does not double-count it).
+     *      Completion is allowed regardless of expiry; if the hold was already permissionlessly released
+     *      after expiry it is Released and this reverts HoldAlreadyResolved. Scheme A: the spending limit
+     *      is charged here (it was only cap-checked, not charged, at auth).
+     * @param safe Address of the EtherFi Safe
+     * @param authId Authorization id of the hold to complete
+     * @param txId Settlement transaction id (idempotency key)
+     * @param binSponsor Settlement bin sponsor
+     * @param tokens DEBIT: tokens to spend; CREDIT: single borrow token
+     * @param amountsInUsd Final settled USD (6-dec) per token
+     * @param cashbacks Cashback distributions for the settled spend
+     * @custom:throws HoldDoesNotExist if no hold exists for authId on this safe
+     * @custom:throws HoldAlreadyResolved if the hold is already Completed or Released
+     * @custom:throws TransactionAlreadyCleared if txId was already used
+     */
+    function completeHold(
+        address safe,
+        bytes32 authId,
+        bytes32 txId,
+        BinSponsor binSponsor,
+        address[] calldata tokens,
+        uint256[] calldata amountsInUsd,
+        Cashback[] calldata cashbacks
+    ) external whenNotPaused nonReentrant onlyEtherFiWallet onlyEtherFiSafe(safe) {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+        Mode mode = _validateCompleteHold($, safe, authId, txId, tokens, amountsInUsd);
+
+        // Release the reservation FIRST so the hold never blocks its own settlement.
+        _deactivate($, authId);
+        $.holds[authId].status = HoldStatus.Completed;
+
+        _completeHold($, safe, authId, txId, mode, binSponsor, tokens, amountsInUsd, cashbacks);
+    }
+
+    /// @dev Charges the spending limit (Scheme A), re-spends in the captured mode, pays cashback,
+    ///      and emits HoldCompleted. Split out of completeHold to keep the top frame's stack small.
+    function _completeHold(
+        CashModuleStorage storage $, address safe, bytes32 authId, bytes32 txId, Mode mode, BinSponsor binSponsor,
+        address[] calldata tokens, uint256[] calldata amountsInUsd, Cashback[] calldata cashbacks
+    ) internal {
+        uint256 finalUsd = _sumUsd(amountsInUsd);
+        if (finalUsd == 0) revert AmountZero();
+
+        // Scheme A: charge the spending limit at completion for the final settled amount.
+        $.safeCashConfig[safe].transactionCleared[txId] = true;
+        $.safeCashConfig[safe].spendingLimit.spend(finalUsd);
+
+        // Re-spend in the captured mode, then pay cashback on the settled amount.
+        _settleHold($, safe, txId, mode, binSponsor, tokens, amountsInUsd, finalUsd);
+        _cashback($, safe, finalUsd, cashbacks);
+
+        $.cashEventEmitter.emitHoldCompleted(safe, authId, txId, finalUsd);
+    }
+
+    /// @dev Validates a completeHold call and returns the hold's captured mode.
+    function _validateCompleteHold(
+        CashModuleStorage storage $, address safe, bytes32 authId, bytes32 txId,
+        address[] calldata tokens, uint256[] calldata amountsInUsd
+    ) internal view returns (Mode mode) {
+        Hold storage h = $.holds[authId];
+        if (h.status == HoldStatus.None || h.safe != safe) revert IPendingHolds.HoldDoesNotExist();
+        if (h.status == HoldStatus.Completed || h.status == HoldStatus.Released) revert IPendingHolds.HoldAlreadyResolved();
+        if (tokens.length != amountsInUsd.length || tokens.length == 0) revert ArrayLengthMismatch();
+        if ($.safeCashConfig[safe].transactionCleared[txId]) revert TransactionAlreadyCleared();
+        mode = h.mode;
+        if (mode == Mode.Credit && tokens.length > 1) revert OnlyOneTokenAllowedInCreditMode();
+    }
+
+    /// @dev Sums a calldata USD array.
+    function _sumUsd(uint256[] calldata amountsInUsd) internal pure returns (uint256 total) {
+        uint256 len = amountsInUsd.length;
+        for (uint256 i = 0; i < len;) { total += amountsInUsd[i]; unchecked { ++i; } }
+    }
+
+    /// @dev Dispatches settlement on the hold's CAPTURED mode (not the safe's current mode).
+    function _settleHold(
+        CashModuleStorage storage $, address safe, bytes32 txId, Mode mode, BinSponsor binSponsor,
+        address[] calldata tokens, uint256[] calldata amountsInUsd, uint256 finalUsd
+    ) internal {
+        if (mode == Mode.Credit) _settleCredit($, safe, txId, binSponsor, tokens, amountsInUsd, finalUsd);
+        else _settleDebit($, safe, txId, binSponsor, tokens, amountsInUsd, finalUsd);
+    }
+
+    /// @dev DEBIT settlement: transfer settled tokens to the dispatcher. Reservation already freed.
+    function _settleDebit(
+        CashModuleStorage storage $, address safe, bytes32 txId, BinSponsor binSponsor,
+        address[] calldata tokens, uint256[] calldata amountsInUsd, uint256 finalUsd
+    ) internal {
+        uint256[] memory amounts = new uint256[](tokens.length);
+        for (uint256 i = 0; i < tokens.length;) {
+            if (!_isBorrowToken($.debtManager, tokens[i])) revert UnsupportedToken();
+            amounts[i] = $.debtManager.convertUsdToCollateralToken(tokens[i], amountsInUsd[i]);
+            if (amounts[i] == 0) revert AmountZero();
+            uint256 bal = IERC20(tokens[i]).balanceOf(safe);
+            uint256 held = getDebitHoldReservation(safe, tokens[i]); // excludes the just-freed hold
+            if (amounts[i] + held > bal) revert InsufficientBalance();
+            _cancelWithdrawalRequestIfNecessary(safe, tokens[i], amounts[i]);
+            unchecked { ++i; }
+        }
+        _executeDebitTransfers(safe, binSponsor, tokens, amounts);
+        $.cashEventEmitter.emitSpend(safe, txId, binSponsor, tokens, amounts, amountsInUsd, finalUsd, Mode.Debit);
+        try $.debtManager.ensureHealth(safe) {}
+        catch { _cancelOldWithdrawal(safe); $.debtManager.ensureHealth(safe); }
+    }
+
+    /// @dev CREDIT settlement: borrow the settled amount. Reservation (virtual borrow) already freed.
+    function _settleCredit(
+        CashModuleStorage storage $, address safe, bytes32 txId, BinSponsor binSponsor,
+        address[] calldata tokens, uint256[] calldata amountsInUsd, uint256 finalUsd
+    ) internal {
+        if (!_isBorrowToken($.debtManager, tokens[0])) revert UnsupportedToken();
+        uint256 amount = $.debtManager.convertUsdToCollateralToken(tokens[0], amountsInUsd[0]);
+        if (amount == 0) revert AmountZero();
+
+        address[] memory to = new address[](1);
+        bytes[] memory data = new bytes[](1);
+        uint256[] memory values = new uint256[](1);
+        to[0] = address($.debtManager);
+        data[0] = abi.encodeWithSelector(IDebtManager.borrow.selector, binSponsor, tokens[0], amount);
+
+        try IEtherFiSafe(safe).execTransactionFromModule(to, values, data) {}
+        catch { _cancelOldWithdrawal(safe); IEtherFiSafe(safe).execTransactionFromModule(to, values, data); }
+
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = amount;
+        $.cashEventEmitter.emitSpend(safe, txId, binSponsor, tokens, amounts, amountsInUsd, finalUsd, Mode.Credit);
+    }
 }

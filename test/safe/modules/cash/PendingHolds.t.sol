@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import { ICashModule, Mode } from "../../../../src/interfaces/ICashModule.sol";
+import { ICashModule, Mode, BinSponsor, Cashback } from "../../../../src/interfaces/ICashModule.sol";
 import { IPendingHolds, Hold, HoldStatus } from "../../../../src/interfaces/IPendingHolds.sol";
 import { CashVerificationLib } from "../../../../src/libraries/CashVerificationLib.sol";
 import { SpendingLimitLib } from "../../../../src/libraries/SpendingLimitLib.sol";
@@ -307,5 +307,125 @@ contract PendingHoldsTest is CashModuleTestSetup {
         vm.prank(etherFiWallet);
         vm.expectRevert(IPendingHolds.HoldInsufficientBorrowCapacity.selector);
         IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("cmp2"), Mode.Credit, _oneAddr(address(usdc)), _oneUint((cap * 5) / 10));
+    }
+
+    // ===== Task 4: completeHold captured-mode settlement =====
+
+    function _noCb() internal pure returns (Cashback[] memory) { return new Cashback[](0); }
+
+    function test_completeHold_debit_equalCapture() public {
+        deal(address(usdc), address(safe), 1000e6);
+        uint256 dispBefore = usdc.balanceOf(address(settlementDispatcherReap));
+        bytes32 auth = keccak256("d-eq");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        uint256 tokenAmt = debtManager.convertUsdToCollateralToken(address(usdc), 100e6);
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("d-eq-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+        assertEq(usdc.balanceOf(address(settlementDispatcherReap)), dispBefore + tokenAmt);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+        assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
+
+    function test_completeHold_debit_underCapture() public {
+        deal(address(usdc), address(safe), 1000e6);
+        uint256 dispBefore = usdc.balanceOf(address(settlementDispatcherReap));
+        bytes32 auth = keccak256("d-un");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        uint256 amt60 = debtManager.convertUsdToCollateralToken(address(usdc), 60e6);
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("d-un-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(60e6), _noCb());
+        assertEq(usdc.balanceOf(address(settlementDispatcherReap)), dispBefore + amt60);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0); // remainder freed
+    }
+
+    function test_completeHold_debit_overCapture() public {
+        deal(address(usdc), address(safe), 1000e6);
+        uint256 dispBefore = usdc.balanceOf(address(settlementDispatcherReap));
+        bytes32 auth = keccak256("d-ov");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        uint256 amt150 = debtManager.convertUsdToCollateralToken(address(usdc), 150e6);
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("d-ov-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(150e6), _noCb());
+        assertEq(usdc.balanceOf(address(settlementDispatcherReap)), dispBefore + amt150);
+    }
+
+    // proves _deactivate-before-settle: full-balance hold settles fully (else InsufficientBalance)
+    function test_completeHold_debit_fullBalanceSelfReleases() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 auth = keccak256("d-full");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(1000e6));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("d-full-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(1000e6), _noCb());
+        assertEq(usdc.balanceOf(address(safe)), 0);
+    }
+
+    function test_completeHold_credit_equalCapture() public {
+        _enterCreditWithCapacity();
+        bytes32 auth = keccak256("c-eq");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6));
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 100e6);
+        (, uint256 debtBefore) = debtManager.borrowingOf(address(safe));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("c-eq-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);            // hold released
+        (, uint256 debtAfter) = debtManager.borrowingOf(address(safe));
+        assertApproxEqAbs(debtAfter - debtBefore, 100e6, 1e3);              // real debt created (loosen tol only if rounding needs)
+        assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
+
+    function test_completeHold_credit_underCapture() public {
+        _enterCreditWithCapacity();
+        bytes32 auth = keccak256("c-un");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6));
+        (, uint256 debtBefore) = debtManager.borrowingOf(address(safe));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("c-un-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(60e6), _noCb());
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);
+        (, uint256 debtAfter) = debtManager.borrowingOf(address(safe));
+        assertApproxEqAbs(debtAfter - debtBefore, 60e6, 1e3);
+    }
+
+    function test_completeHold_revertsWhenAlreadyCompleted() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 auth = keccak256("g1");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("g1-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+        vm.prank(etherFiWallet);
+        vm.expectRevert(IPendingHolds.HoldAlreadyResolved.selector);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("g1-tx2"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+    }
+
+    function test_completeHold_revertsWhenReleased() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 auth = keccak256("g2");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).releaseHold(address(safe), auth);
+        vm.prank(etherFiWallet);
+        vm.expectRevert(IPendingHolds.HoldAlreadyResolved.selector);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("g2-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+    }
+
+    function test_completeHold_revertsOnReusedTxId() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a1 = keccak256("g3a");
+        bytes32 a2 = keccak256("g3b");
+        bytes32 sharedTx = keccak256("g3-tx");
+        vm.startPrank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a1, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        IPendingHolds(address(cashModule)).createHold(address(safe), a2, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        IPendingHolds(address(cashModule)).completeHold(address(safe), a1, sharedTx, BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+        vm.expectRevert(ICashModule.TransactionAlreadyCleared.selector);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), a2, sharedTx, BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+        vm.stopPrank();
     }
 }
