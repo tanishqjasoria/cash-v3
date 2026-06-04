@@ -632,7 +632,7 @@ contract DebtManagerCore is DebtManagerStorageContract {
             if (!isCollateralToken(collateralToken)) revert NotACollateralToken();
 
             uint256 collateralAmountForDebt = convertUsdToCollateralToken(collateralToken, repayDebtUsdAmt);
-            uint256 totalCollateral = IERC20(collateralToken).balanceOf(user);
+            uint256 totalCollateral = _unheldCollateralBalance(user, collateralToken);
 
             uint256 netCollateralRepayValue = (totalCollateral * HUNDRED_PERCENT) / (HUNDRED_PERCENT + $.collateralTokenConfig[collateralToken].liquidationBonus);
             uint256 maxBonus = totalCollateral - netCollateralRepayValue;
@@ -667,6 +667,20 @@ contract DebtManagerCore is DebtManagerStorageContract {
         }
 
         return (collateral, repayDebtUsdAmt);
+    }
+
+    /**
+     * @notice Returns the collateral balance available for seizure, excluding tokens reserved by debit holds
+     * @dev Debit holds reserve a user's own collateral for an imminent card settlement. The result is
+     *      clamped to zero so a reservation larger than the raw balance never underflows.
+     * @param user Address whose collateral balance is queried
+     * @param collateralToken Collateral token to query
+     * @return Unheld collateral balance in token units
+     */
+    function _unheldCollateralBalance(address user, address collateralToken) internal view returns (uint256) {
+        uint256 rawBalance = IERC20(collateralToken).balanceOf(user);
+        uint256 heldForCards = ICashModule(etherFiDataProvider.getCashModule()).getDebitHoldReservation(user, collateralToken);
+        return heldForCards >= rawBalance ? 0 : rawBalance - heldForCards;
     }
 
     /**
