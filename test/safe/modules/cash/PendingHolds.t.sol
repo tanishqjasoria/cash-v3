@@ -166,4 +166,41 @@ contract PendingHoldsTest is CashModuleTestSetup {
         IPendingHolds(address(cashModule)).releaseHold(address(safe), a);
         vm.stopPrank();
     }
+
+    function test_updateHold_decreaseFreesReservation() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 a = keccak256("u1");
+        vm.startPrank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        IPendingHolds(address(cashModule)).updateHold(address(safe), a, _oneAddr(address(usdc)), _oneUint(60e6));
+        vm.stopPrank();
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), debtManager.convertUsdToCollateralToken(address(usdc), 60e6));
+        assertEq(cashModule.getHold(a).usdAmount, 60e6);
+        assertEq(uint8(cashModule.getHold(a).status), uint8(HoldStatus.Updated));
+    }
+
+    function test_updateHold_increaseRechecksFeasibilityAndReverts() public {
+        deal(address(usdc), address(safe), 100e6); // only 100 available
+        bytes32 a = keccak256("u1b");
+        vm.startPrank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(80e6));
+        vm.expectRevert(IPendingHolds.HoldInsufficientAvailable.selector);
+        IPendingHolds(address(cashModule)).updateHold(address(safe), a, _oneAddr(address(usdc)), _oneUint(150e6)); // exceeds 100 balance
+        vm.stopPrank();
+        // original hold intact (the failed update rolled back)
+        assertEq(cashModule.getHold(a).usdAmount, 80e6);
+    }
+
+    function test_updateHold_revertsAfterExpiry() public {
+        deal(address(usdc), address(safe), 1000e6);
+        vm.prank(_controller());
+        cashModule.setDelays(1, 3600, 1, 1 days);
+        bytes32 a = keccak256("u2");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), a, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        vm.warp(block.timestamp + 1 days + 1);
+        vm.prank(etherFiWallet);
+        vm.expectRevert(IPendingHolds.HoldExpired.selector);
+        IPendingHolds(address(cashModule)).updateHold(address(safe), a, _oneAddr(address(usdc)), _oneUint(60e6));
+    }
 }

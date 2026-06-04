@@ -86,6 +86,69 @@ contract CashModuleHolds is CashModuleStorageContract {
     }
 
     /**
+     * @notice Updates an open hold's reserved amount, keeping the captured mode
+     * @dev The relayer (ETHER_FI_WALLET_ROLE) may resize an open (Created/Updated) hold before it
+     *      expires. The old reservation is removed from the aggregates via `_deactivate`, the hold's
+     *      tokens/amounts are rebuilt for the new USD amount in the SAME captured mode, feasibility is
+     *      re-checked (an increase must fit; a decrease always fits since the old reservation is freed
+     *      first), and the new reservation is re-applied via `_activate`. A revert anywhere rolls the
+     *      whole tx back, leaving the original hold intact.
+     * @param safe Address of the EtherFi Safe
+     * @param authId Authorization id of the hold to update
+     * @param tokens DEBIT: tokens to reserve; CREDIT: single settle token
+     * @param amountsInUsd USD (6-dec) amount per token
+     * @custom:throws HoldDoesNotExist if no hold exists for authId on this safe
+     * @custom:throws HoldAlreadyResolved if the hold is already Completed or Released
+     * @custom:throws HoldExpired if the hold has expired
+     * @custom:throws HoldInsufficientAvailable if a DEBIT reservation exceeds available balance
+     * @custom:throws HoldInsufficientBorrowCapacity if a CREDIT virtual borrow exceeds max borrow
+     */
+    function updateHold(address safe, bytes32 authId, address[] calldata tokens, uint256[] calldata amountsInUsd)
+        external whenNotPaused nonReentrant onlyEtherFiWallet onlyEtherFiSafe(safe)
+    {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+        Hold storage h = $.holds[authId];
+        if (h.status == HoldStatus.None || h.safe != safe) revert IPendingHolds.HoldDoesNotExist();
+        if (h.status == HoldStatus.Completed || h.status == HoldStatus.Released) revert IPendingHolds.HoldAlreadyResolved();
+        if (block.timestamp > h.expiry) revert IPendingHolds.HoldExpired();
+        if (tokens.length != amountsInUsd.length || tokens.length == 0) revert ArrayLengthMismatch();
+
+        _deactivate($, authId);
+
+        uint256 newUsd;
+        for (uint256 i = 0; i < amountsInUsd.length;) { newUsd += amountsInUsd[i]; unchecked { ++i; } }
+        if (newUsd == 0) revert AmountZero();
+
+        $.safeCashConfig[safe].spendingLimit.checkAvailableForHold($.openHoldUsdTotal[safe], newUsd);
+
+        delete h.tokens;
+        delete h.amounts;
+        h.usdAmount = uint128(newUsd);
+        h.status = HoldStatus.Updated;
+
+        if (h.mode == Mode.Credit) {
+            if (tokens.length > 1) revert OnlyOneTokenAllowedInCreditMode();
+            h.tokens.push(tokens[0]);
+            h.amounts.push(0);
+            _checkCreditFeasibility($, safe, newUsd, tokens[0]);
+        } else {
+            if (tokens.length > 1) tokens.checkDuplicates();
+            for (uint256 i = 0; i < tokens.length;) {
+                if (!_isBorrowToken($.debtManager, tokens[i])) revert UnsupportedToken();
+                uint256 tokenAmt = $.debtManager.convertUsdToCollateralToken(tokens[i], amountsInUsd[i]);
+                if (tokenAmt == 0) revert AmountZero();
+                h.tokens.push(tokens[i]);
+                h.amounts.push(tokenAmt);
+                _checkDebitFeasibility(safe, tokens[i], tokenAmt);
+                unchecked { ++i; }
+            }
+        }
+
+        _activate($, authId);
+        $.cashEventEmitter.emitHoldUpdated(safe, authId, newUsd);
+    }
+
+    /**
      * @notice Releases an open hold, freeing its reservation
      * @dev The relayer (ETHER_FI_WALLET_ROLE) may release an open hold at any time. Anyone may
      *      release it once it has expired (block.timestamp > h.expiry). Releasing reverses the
