@@ -443,4 +443,53 @@ contract PendingHoldsTest is CashModuleTestSetup {
         IPendingHolds(address(cashModule)).completeHold(address(safe), a2, sharedTx, BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
         vm.stopPrank();
     }
+
+    // ===== Task 4.4: credit hold infeasible at completion (price-drift proxy) =====
+
+    function test_completeHold_credit_revertsWhenFinalExceedsCapacity() public {
+        _enterCreditWithCapacity();
+        uint256 cap = debtManager.getMaxBorrowAmount(address(safe), true);
+        assertGt(cap, 0);
+
+        bytes32 auth = keccak256("drift-rev");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Credit, _oneAddr(address(usdc)), _oneUint((cap * 7) / 10));
+
+        // Consume ~20% of capacity with a REAL credit borrow (fits: 70% hold + 20% real = 90% <= cap).
+        vm.prank(etherFiWallet);
+        cashModule.spend(address(safe), keccak256("drift-real"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint((cap * 2) / 10), _noCb());
+
+        // Over-capture: free the 70% hold, then borrow 90% on top of the 20% real debt = 110% > cap -> ensureHealth reverts.
+        vm.prank(etherFiWallet);
+        vm.expectRevert(); // IDebtManager.AccountUnhealthy (borrow's ensureHealth)
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("drift-rev-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint((cap * 9) / 10), _noCb());
+
+        // The hold must remain OPEN (revert rolled back _deactivate + status change) so it can be retried smaller.
+        Hold memory h = cashModule.getHold(auth);
+        assertTrue(uint8(h.status) == uint8(HoldStatus.Created) || uint8(h.status) == uint8(HoldStatus.Updated));
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), (cap * 7) / 10); // reservation intact
+    }
+
+    function test_completeHold_credit_settleSmallerSucceeds() public {
+        _enterCreditWithCapacity();
+        uint256 cap = debtManager.getMaxBorrowAmount(address(safe), true);
+
+        bytes32 auth = keccak256("drift-fit");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Credit, _oneAddr(address(usdc)), _oneUint((cap * 7) / 10));
+
+        vm.prank(etherFiWallet);
+        cashModule.spend(address(safe), keccak256("drift-fit-real"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint((cap * 2) / 10), _noCb());
+
+        (, uint256 debtBefore) = debtManager.borrowingOf(address(safe));
+        // Settle-smaller: complete for 70% (= held). Frees 70% hold, borrows 70% on 20% real = 90% <= cap -> OK.
+        uint256 fit = (cap * 7) / 10;
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("drift-fit-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(fit), _noCb());
+
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);             // hold settled/freed
+        (, uint256 debtAfter) = debtManager.borrowingOf(address(safe));
+        assertApproxEqAbs(debtAfter - debtBefore, fit, 1e3);                 // borrowed the fitting amount
+        assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
 }
