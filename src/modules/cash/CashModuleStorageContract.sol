@@ -12,6 +12,7 @@ import { ICashbackDispatcher } from "../../interfaces/ICashbackDispatcher.sol";
 import { IDebtManager } from "../../interfaces/IDebtManager.sol";
 import { IEtherFiDataProvider } from "../../interfaces/IEtherFiDataProvider.sol";
 import { IEtherFiSafe } from "../../interfaces/IEtherFiSafe.sol";
+import { Hold, HoldStatus } from "../../interfaces/IPendingHolds.sol";
 import { ArrayDeDupLib } from "../../libraries/ArrayDeDupLib.sol";
 import { CashVerificationLib } from "../../libraries/CashVerificationLib.sol";
 import { SignatureUtils } from "../../libraries/SignatureUtils.sol";
@@ -29,6 +30,7 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
     using SpendingLimitLib for SpendingLimit;
     using MessageHashUtils for bytes32;
     using ArrayDeDupLib for address[];
+    using EnumerableSetLib for EnumerableSetLib.Bytes32Set;
 
     /**
      * @dev Storage structure for CashModule using ERC-7201 namespaced diamond storage pattern
@@ -71,6 +73,18 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         address settlementDispatcherPix;
         /// @notice Address of the SettlementDispatcher for CardOrder
         address settlementDispatcherCardOrder;
+        /// @notice Per-authId pending hold records
+        mapping(bytes32 authId => Hold hold) holds;
+        /// @notice Running sum of active DEBIT hold reservations per (safe, token), token units
+        mapping(address safe => mapping(address token => uint256 reserved)) debitHeld;
+        /// @notice Running sum of active CREDIT hold virtual borrows per safe, 6-dec USD
+        mapping(address safe => uint256 creditUsd) creditHeldUsd;
+        /// @notice Running sum of OPEN hold usdAmount per safe (spending-limit shadow)
+        mapping(address safe => uint256 openUsd) openHoldUsdTotal;
+        /// @notice Set of open authIds per safe (off-hot-path: sweeps + views)
+        mapping(address safe => EnumerableSetLib.Bytes32Set ids) openHoldIds;
+        /// @notice Delay in seconds before a hold expires (days-scale)
+        uint64 holdDuration;
     }
 
     // keccak256(abi.encode(uint256(keccak256("etherfi.storage.CashModuleStorage")) - 1)) & ~bytes32(uint256(0xff))
