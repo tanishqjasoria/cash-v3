@@ -319,6 +319,17 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         }
     }
 
+    /// @dev Pending withdrawal amount for (safe, token) by scanning the single request. Internal (base-accessible).
+    function _pendingWithdrawalAmount(address safe, address token) internal view returns (uint256) {
+        WithdrawalRequest storage wr = _getCashModuleStorage().safeCashConfig[safe].pendingWithdrawalRequest;
+        uint256 len = wr.tokens.length;
+        for (uint256 i = 0; i < len;) {
+            if (wr.tokens[i] == token) return wr.amounts[i];
+            unchecked { ++i; }
+        }
+        return 0;
+    }
+
     /**
      * @dev Checks if a token is a valid borrow token
      * @param debtManager Reference to the debt manager contract
