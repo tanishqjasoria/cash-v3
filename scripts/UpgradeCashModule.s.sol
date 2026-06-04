@@ -7,6 +7,7 @@ import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils
 
 import {CashModuleSetters} from "../src/modules/cash/CashModuleSetters.sol";
 import {CashModuleCore} from "../src/modules/cash/CashModuleCore.sol";
+import {CashModuleHolds} from "../src/modules/cash/CashModuleHolds.sol";
 import {ICashModule} from "../src/interfaces/ICashModule.sol";
 import {Utils, ChainConfig} from "./utils/Utils.sol";
 
@@ -30,9 +31,11 @@ contract UpgradeCashModule is Utils {
 
         CashModuleCore cashModuleCoreImpl = new CashModuleCore(dataProvider);
         CashModuleSetters cashModuleSettersImpl = new CashModuleSetters(dataProvider);
+        CashModuleHolds cashModuleHoldsImpl = new CashModuleHolds(dataProvider);
 
         cashModule.upgradeToAndCall(address(cashModuleCoreImpl), "");
         ICashModule(address(cashModule)).setCashModuleSettersAddress(address(cashModuleSettersImpl));
+        CashModuleCore(address(cashModule)).setCashModuleHoldsAddress(address(cashModuleHoldsImpl));
 
         vm.stopBroadcast();
     }

@@ -25,6 +25,21 @@ contract CashModuleHolds is CashModuleStorageContract {
         _disableInitializers();
     }
 
+    /// @notice CREDIT hold virtual-borrow total for a safe, 6-dec USD. O(1).
+    function getCreditHeldUsd(address safe) public view returns (uint256) {
+        return _getCashModuleStorage().creditHeldUsd[safe];
+    }
+
+    /// @notice Hold duration in seconds.
+    function getHoldDuration() public view returns (uint64) {
+        return _getCashModuleStorage().holdDuration;
+    }
+
+    /// @notice Fetches a hold record.
+    function getHold(bytes32 authId) public view returns (Hold memory) {
+        return _getCashModuleStorage().holds[authId];
+    }
+
     /**
      * @notice Creates a pending hold reserving funds for a card authorization
      * @dev DEBIT holds reserve token amounts; CREDIT holds reserve USD borrow capacity (virtual borrow).

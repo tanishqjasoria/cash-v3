@@ -85,6 +85,8 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         mapping(address safe => EnumerableSetLib.Bytes32Set ids) openHoldIds;
         /// @notice Delay in seconds before a hold expires (days-scale)
         uint64 holdDuration;
+        /// @notice Address of the CashModuleHolds facet (2nd fallback hop)
+        address cashModuleHolds;
     }
 
     // keccak256(abi.encode(uint256(keccak256("etherfi.storage.CashModuleStorage")) - 1)) & ~bytes32(uint256(0xff))
@@ -218,19 +220,9 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         return _getCashModuleStorage().debitHeld[safe][token];
     }
 
-    /// @notice CREDIT hold virtual-borrow total for a safe, 6-dec USD. O(1).
-    function getCreditHeldUsd(address safe) public view returns (uint256) {
-        return _getCashModuleStorage().creditHeldUsd[safe];
-    }
-
-    /// @notice Hold duration in seconds.
-    function getHoldDuration() public view returns (uint64) {
-        return _getCashModuleStorage().holdDuration;
-    }
-
-    /// @notice Fetches a hold record.
-    function getHold(bytes32 authId) public view returns (Hold memory) {
-        return _getCashModuleStorage().holds[authId];
+    /// @notice Address of the CashModuleHolds facet (2nd fallback hop).
+    function getCashModuleHolds() public view returns (address) {
+        return _getCashModuleStorage().cashModuleHolds;
     }
 
     /// @dev Adds an active hold's reservation to the running aggregates and open-id set.

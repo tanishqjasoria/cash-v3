@@ -93,6 +93,17 @@ contract CashModuleCore is CashModuleStorageContract {
     }
 
     /**
+     * @notice Sets the CashModuleHolds facet address (2nd fallback hop)
+     * @dev Only callable by accounts with CASH_MODULE_CONTROLLER_ROLE
+     * @param newCashModuleHolds Address of the CashModuleHolds implementation
+     */
+    function setCashModuleHoldsAddress(address newCashModuleHolds) external {
+        if (!roleRegistry().hasRole(CASH_MODULE_CONTROLLER_ROLE, msg.sender)) revert OnlyCashModuleController();
+        if (newCashModuleHolds == address(0)) revert InvalidInput();
+        _getCashModuleStorage().cashModuleHolds = newCashModuleHolds;
+    }
+
+    /**
      * @notice Returns the address of CashEventEmitter contract
      * @return CashEventEmitter contract address
      */

@@ -17,7 +17,6 @@ import { SpendingLimit, SpendingLimitLib } from "../../libraries/SpendingLimitLi
 import { UpgradeableProxy } from "../../utils/UpgradeableProxy.sol";
 import { ModuleBase } from "../ModuleBase.sol";
 import { CashModuleStorageContract } from "./CashModuleStorageContract.sol";
-import { CashModuleHolds } from "./CashModuleHolds.sol";
 import { EnumerableAddressWhitelistLib } from "../../libraries/EnumerableAddressWhitelistLib.sol";
 
 
@@ -26,12 +25,12 @@ import { EnumerableAddressWhitelistLib } from "../../libraries/EnumerableAddress
  * @notice Cash features for EtherFi Safe accounts
  * @author ether.fi
  */
-contract CashModuleSetters is CashModuleHolds {
+contract CashModuleSetters is CashModuleStorageContract {
     using EnumerableSetLib for EnumerableSetLib.AddressSet;
     using SpendingLimitLib for SpendingLimit;
     using ArrayDeDupLib for address[];
 
-    constructor(address _etherFiDataProvider) CashModuleHolds(_etherFiDataProvider) {
+    constructor(address _etherFiDataProvider) CashModuleStorageContract(_etherFiDataProvider) {
         _disableInitializers();
     }
 
@@ -352,5 +351,23 @@ function _requestWithdrawal(address safe, address[] memory tokens, uint256[] mem
         _getDebtManager().ensureHealth(safe);
 
         if ($.withdrawalDelay == 0) _processWithdrawal(safe);
+    }
+
+    /**
+     * @dev Falldown to the CashModuleHolds facet (2nd fallback hop)
+     * @notice This is a catch all for all functions not declared in core or setters
+     */
+    // solhint-disable-next-line no-complex-fallback
+    fallback() external {
+        address holdsImpl = getCashModuleHolds();
+        // solhint-disable-next-line no-inline-assembly
+        assembly ("memory-safe") {
+            calldatacopy(0, 0, calldatasize())
+            let result := delegatecall(gas(), holdsImpl, 0, calldatasize(), 0, 0)
+            returndatacopy(0, 0, returndatasize())
+            switch result
+            case 0 { revert(0, returndatasize()) }
+            default { return(0, returndatasize()) }
+        }
     }
 }
