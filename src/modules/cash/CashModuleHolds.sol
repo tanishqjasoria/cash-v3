@@ -41,6 +41,35 @@ contract CashModuleHolds is CashModuleStorageContract {
     }
 
     /**
+     * @notice Clears pending cashback for users
+     * @param users Addresses of users to clear the pending cashback for
+     * @param tokens Addresses of cashback tokens
+     */
+    function clearPendingCashback(address[] calldata users, address[] calldata tokens) external nonReentrant whenNotPaused {
+        uint256 len = users.length;
+        if (len == 0) revert InvalidInput();
+        if (tokens.length > 1) tokens.checkDuplicates();
+        if (len > 1) users.checkDuplicates();
+
+        for (uint256 i = 0; i < len; ) {
+            if (users[i] == address(0)) revert InvalidInput();
+
+            for(uint256 j = 0; j < tokens.length; ) {
+                if (tokens[j] == address(0)) revert InvalidInput();
+
+                _retrievePendingCashback(users[i], tokens[j]);
+                unchecked {
+                    ++j;
+                }
+            }
+
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    /**
      * @notice Creates a pending hold reserving funds for a card authorization
      * @dev DEBIT holds reserve token amounts; CREDIT holds reserve USD borrow capacity (virtual borrow).
      *      The hold mode must match the safe's current mode. Aggregates are bumped via `_activate`.

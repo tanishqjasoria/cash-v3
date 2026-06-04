@@ -354,12 +354,56 @@ function _requestWithdrawal(address safe, address[] memory tokens, uint256[] mem
     }
 
     /**
+     * @notice Repays borrowed tokens
+     * @dev Only callable by EtherFi wallet for valid EtherFi Safe addresses
+     * @param safe Address of the EtherFi Safe
+     * @param token Address of the token to repay
+     * @param amountInUsd Amount to repay in USD
+     * @custom:throws OnlyBorrowToken if token is not a valid borrow token
+     */
+    function repay(address safe, address token, uint256 amountInUsd) public whenNotPaused nonReentrant onlyEtherFiWallet onlyEtherFiSafe(safe) {
+        IDebtManager debtManager = _getDebtManager();
+        if (!_isBorrowToken(debtManager, token)) revert OnlyBorrowToken();
+        _repay(safe, debtManager, token, amountInUsd);
+    }
+
+    /**
+     * @dev Internal function to execute the repayment transaction
+     * @param safe Address of the EtherFi Safe
+     * @param debtManager Reference to the debt manager contract
+     * @param token Address of the token to repay
+     * @param amountInUsd Amount to repay in USD
+     * @custom:throws AmountZero if the converted amount is zero
+     */
+    function _repay(address safe, IDebtManager debtManager, address token, uint256 amountInUsd) internal {
+        uint256 amount = IDebtManager(debtManager).convertUsdToCollateralToken(token, amountInUsd);
+        if (amount == 0) revert AmountZero();
+        _cancelWithdrawalRequestIfNecessary(safe, token, amount);
+
+        address[] memory to = new address[](3);
+        bytes[] memory data = new bytes[](3);
+        uint256[] memory values = new uint256[](3);
+
+        to[0] = token;
+        to[1] = address(debtManager);
+        to[2] = token;
+
+        data[0] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), amount);
+        data[1] = abi.encodeWithSelector(IDebtManager.repay.selector, safe, token, amount);
+        data[2] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), 0);
+
+        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
+        _getCashModuleStorage().cashEventEmitter.emitRepayDebtManager(safe, token, amount, amountInUsd);
+    }
+
+    /**
      * @dev Falldown to the CashModuleHolds facet (2nd fallback hop)
      * @notice This is a catch all for all functions not declared in core or setters
      */
     // solhint-disable-next-line no-complex-fallback
     fallback() external {
         address holdsImpl = getCashModuleHolds();
+        if (holdsImpl == address(0)) revert CashModuleHoldsNotSet();
         // solhint-disable-next-line no-inline-assembly
         assembly ("memory-safe") {
             calldatacopy(0, 0, calldatasize())
