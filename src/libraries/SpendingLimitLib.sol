@@ -115,6 +115,23 @@ library SpendingLimitLib {
     }
 
     /**
+     * @notice Reverts if a new hold of `amount` USD would breach the daily or monthly cap
+     * @dev Read-only cap check for Scheme A. The actual limit charge happens at hold completion via `spend`.
+     *      `openHoldShadow` is the sum of currently-open hold usdAmounts that have not yet been charged.
+     * @param limit Storage reference to the SpendingLimit
+     * @param openHoldShadow Sum of currently-open hold usdAmounts (USD with 6 decimals)
+     * @param amount Amount of the new hold to cap-check (USD with 6 decimals)
+     * @custom:throws ExceededDailySpendingLimit if the hold would exceed the daily limit
+     * @custom:throws ExceededMonthlySpendingLimit if the hold would exceed the monthly limit
+     */
+    function checkAvailableForHold(SpendingLimit storage limit, uint256 openHoldShadow, uint256 amount) internal view {
+        SpendingLimit memory l = getCurrentLimit(limit);
+
+        if (l.spentToday + openHoldShadow + amount > l.dailyLimit) revert ExceededDailySpendingLimit();
+        if (l.spentThisMonth + openHoldShadow + amount > l.monthlyLimit) revert ExceededMonthlySpendingLimit();
+    }
+
+    /**
      * @notice Updates spending limits with optional delay for decreases
      * @dev Immediate increases, delayed decreases with activation timestamp
      * @param limit Storage reference to the SpendingLimit
