@@ -21,7 +21,7 @@ contract DebtManagerLiquidationTest is CashModuleTestSetup {
         super.setUp();
 
         vm.prank(owner);
-        cashModule.setDelays(60, 3600, 0); // set credit mode delay to 0
+        cashModule.setDelays(60, 3600, 0, 0); // set credit mode delay to 0
 
         _setMode(Mode.Credit);
 

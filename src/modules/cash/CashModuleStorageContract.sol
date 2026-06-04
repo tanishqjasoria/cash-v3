@@ -7,7 +7,7 @@ import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/Mes
 import { EnumerableSetLib } from "solady/utils/EnumerableSetLib.sol";
 import { IBridgeModule } from "../../interfaces/IBridgeModule.sol";
 import { ICashEventEmitter } from "../../interfaces/ICashEventEmitter.sol";
-import { Mode, SafeCashConfig, SafeData, SafeTiers, WithdrawalRequest } from "../../interfaces/ICashModule.sol";
+import { BinSponsor, Mode, SafeCashConfig, SafeData, SafeTiers, WithdrawalRequest } from "../../interfaces/ICashModule.sol";
 import { ICashbackDispatcher } from "../../interfaces/ICashbackDispatcher.sol";
 import { IDebtManager } from "../../interfaces/IDebtManager.sol";
 import { IEtherFiDataProvider } from "../../interfaces/IEtherFiDataProvider.sol";
@@ -196,6 +196,21 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
      */
     function _getDebtManager() internal view returns (IDebtManager) {
         return _getCashModuleStorage().debtManager;
+    }
+
+    /**
+     * @notice Gets the settlement dispatcher address for a bin sponsor
+     * @param binSponsor Bin sponsor for which the settlement dispatcher needs to be returned
+     * @return settlementDispatcher The address of the settlement dispatcher
+     * @custom:throws SettlementDispatcherNotSetForBinSponsor If the settlement dispatcher is address(0) for the bin sponsor
+     */
+    function _getSettlementDispatcher(BinSponsor binSponsor) internal view returns (address settlementDispatcher) {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+        if (binSponsor == BinSponsor.Rain) settlementDispatcher = $.settlementDispatcherRain;
+        else if (binSponsor == BinSponsor.PIX) settlementDispatcher = $.settlementDispatcherPix;
+        else if (binSponsor == BinSponsor.CardOrder) settlementDispatcher = $.settlementDispatcherCardOrder;
+        else settlementDispatcher = $.settlementDispatcherReap;
+        if (settlementDispatcher == address(0)) revert SettlementDispatcherNotSetForBinSponsor();
     }
 
     /// @notice DEBIT hold reservation for a (safe, token), token units. O(1).

@@ -134,7 +134,7 @@ contract StargateModuleTest is SafeTestSetup {
     function test_requestBridge_executesBridge_whenTheWithdrawDelayIsZero() public {
         // make withdraw delay 0
         vm.prank(owner);
-        cashModule.setDelays(0, 0, 0);
+        cashModule.setDelays(0, 0, 0, 0);
 
         uint256 amount = 100e6;
         deal(address(usdc), address(safe), amount); 

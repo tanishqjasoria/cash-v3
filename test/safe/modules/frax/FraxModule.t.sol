@@ -209,7 +209,7 @@ contract FraxModuleTest is SafeTestSetup {
     function test_requestAsyncWithdrawal_executesAsyncWithdrawal_whenTheWithdrawDelayIsZero() public {
         // make withdraw delay 0
         vm.prank(owner);
-        cashModule.setDelays(0, 0, 0);
+        cashModule.setDelays(0, 0, 0, 0);
 
         uint256 amount = 10 * 10 ** 18;
         deal(address(fraxusd), address(safe), amount);

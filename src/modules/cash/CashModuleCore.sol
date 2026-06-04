@@ -188,12 +188,7 @@ contract CashModuleCore is CashModuleStorageContract {
      * @custom:throws SettlementDispatcherNotSetForBinSponsor If the address of the settlement dispatcher is address(0) for bin sponsor
      */
     function getSettlementDispatcher(BinSponsor binSponsor) public view returns (address settlementDispatcher) {
-        if (binSponsor == BinSponsor.Rain) settlementDispatcher = _getCashModuleStorage().settlementDispatcherRain;
-        else if (binSponsor == BinSponsor.PIX) settlementDispatcher = _getCashModuleStorage().settlementDispatcherPix;
-        else if (binSponsor == BinSponsor.CardOrder) settlementDispatcher = _getCashModuleStorage().settlementDispatcherCardOrder;
-        else settlementDispatcher = _getCashModuleStorage().settlementDispatcherReap;
-
-        if (settlementDispatcher == address(0)) revert SettlementDispatcherNotSetForBinSponsor();
+        return _getSettlementDispatcher(binSponsor);
     }
 
     /**

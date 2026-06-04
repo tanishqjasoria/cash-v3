@@ -10,4 +10,14 @@ contract PendingHoldsTest is CashModuleTestSetup {
         assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);
         assertEq(cashModule.getHoldDuration(), 0);
     }
+
+    function test_setDelays_setsHoldDuration() public {
+        vm.prank(_controller());
+        cashModule.setDelays(1, 3600, 1, 7 days);
+        assertEq(cashModule.getHoldDuration(), 7 days);
+    }
+
+    function _controller() internal view returns (address) {
+        return owner;
+    }
 }

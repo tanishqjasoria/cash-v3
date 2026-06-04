@@ -115,16 +115,18 @@ contract CashModuleSetters is CashModuleStorageContract {
      * @param withdrawalDelay Delay in seconds before a withdrawal can be finalized
      * @param spendLimitDelay Delay in seconds before spending limit changes take effect
      * @param modeDelay Delay in seconds before a mode change takes effect
+     * @param holdDuration Delay in seconds before a hold expires
      * @custom:throws OnlyCashModuleController if caller doesn't have the controller role
      */
 
-    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay) external {
+    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay, uint64 holdDuration) external {
         if (!roleRegistry().hasRole(CASH_MODULE_CONTROLLER_ROLE, msg.sender)) revert OnlyCashModuleController();
         CashModuleStorage storage $ = _getCashModuleStorage();
 
         $.withdrawalDelay = withdrawalDelay;
         $.spendLimitDelay = spendLimitDelay;
         $.modeDelay = modeDelay;
+        $.holdDuration = holdDuration;
 
         $.cashEventEmitter.emitSetDelays(withdrawalDelay, spendLimitDelay, modeDelay);
     }

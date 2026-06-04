@@ -22,7 +22,7 @@ contract SetDelays is GnosisHelpers, Utils {
         );
 
         string memory txs = _getGnosisHeader(chainId, addressToHex(cashControllerSafe));
-        string memory setDelays = iToHex(abi.encodeWithSelector(ICashModule.setDelays.selector, 10, 10, 10));
+        string memory setDelays = iToHex(abi.encodeWithSelector(ICashModule.setDelays.selector, 10, 10, 10, 10));
         txs = string(abi.encodePacked(txs, _getGnosisTransaction(addressToHex(cashModule), setDelays, "0", true)));
 
         vm.createDir("./output", true);

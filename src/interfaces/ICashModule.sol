@@ -502,9 +502,10 @@ interface ICashModule {
      * @param withdrawalDelay Delay in seconds before a withdrawal can be finalized
      * @param spendLimitDelay Delay in seconds before spending limit changes take effect
      * @param modeDelay Delay in seconds before a mode change takes effect
+     * @param holdDuration Delay in seconds before a hold expires
      * @custom:throws OnlyCashModuleController if caller doesn't have the controller role
      */
-    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay) external;
+    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay, uint64 holdDuration) external;
 
     /**
      * @notice Sets the operating mode for a safe
