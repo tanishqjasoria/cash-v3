@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import { ICashModule, Mode } from "../../../../src/interfaces/ICashModule.sol";
 import { IPendingHolds, Hold, HoldStatus } from "../../../../src/interfaces/IPendingHolds.sol";
+import { SpendingLimitLib } from "../../../../src/libraries/SpendingLimitLib.sol";
 import { CashModuleTestSetup } from "./CashModuleTestSetup.t.sol";
 
 contract PendingHoldsTest is CashModuleTestSetup {
@@ -26,6 +27,9 @@ contract PendingHoldsTest is CashModuleTestSetup {
     function _oneUint(uint256 a) internal pure returns (uint256[] memory r) { r = new uint256[](1); r[0] = a; }
 
     function test_createHold_debit_reservesTokensAndBumpsAggregate() public {
+        vm.prank(_controller());
+        cashModule.setDelays(1, 3600, 1, 7 days);
+
         deal(address(usdc), address(safe), 1000e6);
         bytes32 authId = keccak256("auth-1");
 
@@ -70,8 +74,51 @@ contract PendingHoldsTest is CashModuleTestSetup {
 
         vm.startPrank(etherFiWallet);
         IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("s1"), Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
-        vm.expectRevert(); // ExceededDailySpendingLimit (shadow 100 + 100 > 150)
+        vm.expectRevert(SpendingLimitLib.ExceededDailySpendingLimit.selector); // shadow 100 + 100 > 150
         IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("s2"), Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
         vm.stopPrank();
+    }
+
+    /// @dev Funds usdc collateral (50% LTV gives ~500e6 max borrow) and switches the safe to Credit mode.
+    ///      DebtManager already holds usdc borrow liquidity from the fixture. Leaves enough capacity for a
+    ///      100e6 credit hold but not a 5000e6 one.
+    function _enterCreditWithCapacity() internal {
+        deal(address(usdc), address(safe), 1000e6);
+        _setMode(Mode.Credit);
+        vm.warp(cashModule.incomingModeStartTime(address(safe)) + 1);
+    }
+
+    function test_createHold_credit_bumpsCreditHeldUsd() public {
+        _enterCreditWithCapacity();
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("c1"), Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6));
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 100e6);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+        Hold memory h = cashModule.getHold(keccak256("c1"));
+        assertEq(uint8(h.mode), uint8(Mode.Credit));
+        assertEq(h.usdAmount, 100e6);
+    }
+
+    function test_createHold_credit_revertsWhenOverCapacity() public {
+        _enterCreditWithCapacity();
+        // 1000e6 usdc collateral at 50% LTV gives ~500e6 max borrow. 5000e6 exceeds borrow
+        // capacity while staying under the 10_000e6 daily spending limit, so the credit
+        // feasibility check (not the spending-limit check) is what reverts.
+        vm.prank(etherFiWallet);
+        vm.expectRevert(IPendingHolds.HoldInsufficientBorrowCapacity.selector);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("c2"), Mode.Credit, _oneAddr(address(usdc)), _oneUint(5000e6));
+    }
+
+    function test_createHold_credit_revertsOnMultiTokenInCreditMode() public {
+        _enterCreditWithCapacity();
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(usdc);
+        tokens[1] = address(weETH);
+        uint256[] memory usd = new uint256[](2);
+        usd[0] = 10e6;
+        usd[1] = 10e6;
+        vm.prank(etherFiWallet);
+        vm.expectRevert(ICashModule.OnlyOneTokenAllowedInCreditMode.selector);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("c3"), Mode.Credit, tokens, usd);
     }
 }
