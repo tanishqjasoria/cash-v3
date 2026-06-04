@@ -22,6 +22,7 @@ import {IPriceProvider} from "../src/interfaces/IPriceProvider.sol";
 import {ICashEventEmitter} from "../src/interfaces/ICashEventEmitter.sol";
 import {CashModuleSetters} from "../src/modules/cash/CashModuleSetters.sol";
 import {CashModuleCore} from "../src/modules/cash/CashModuleCore.sol";
+import {CashModuleHolds} from "../src/modules/cash/CashModuleHolds.sol";
 
 contract DeployCashModule is Utils {
     EtherFiSafeFactory safeFactory;
@@ -66,6 +67,7 @@ contract DeployCashModule is Utils {
         UUPSUpgradeable(address(dataProvider)).upgradeToAndCall(newDataProviderImpl, "");
 
         address cashModuleSettersImpl = address(new CashModuleSetters(address(dataProvider)));
+        address cashModuleHoldsImpl = address(new CashModuleHolds(address(dataProvider)));
         address cashModuleCoreImpl = address(new CashModuleCore(address(dataProvider)));
         cashModule = ICashModule(address(new UUPSProxy(cashModuleCoreImpl, "")));
         cashModule.initialize(
@@ -84,6 +86,7 @@ contract DeployCashModule is Utils {
         roleRegistry.grantRole(cashModule.ETHER_FI_WALLET_ROLE(), owner);
         roleRegistry.grantRole(cashModule.CASH_MODULE_CONTROLLER_ROLE(), owner);
 
+        CashModuleCore(address(cashModule)).setCashModuleHoldsAddress(cashModuleHoldsImpl);
 
         address[] memory modules = new address[](1);
         modules[0] = address(cashModule);

@@ -16,6 +16,46 @@ interface ICashEventEmitter {
      * @param shouldWhitelist Array of boolean values indicating if the module should be whitelisted for withdrawal
      */
     function emitModulesCanRequestWithdrawConfigured(address[] calldata modules, bool[] calldata shouldWhitelist) external;
+
+    /**
+     * @notice Emits the HoldCreated event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param mode Operational mode captured at authorization
+     * @param tokens Array of token addresses reserved by the hold
+     * @param amounts Array of token amounts reserved by the hold
+     * @param usdAmount USD value authorized by the hold
+     * @param expiry Absolute timestamp when the hold expires
+     */
+    function emitHoldCreated(address safe, bytes32 authId, Mode mode, address[] memory tokens, uint256[] memory amounts, uint256 usdAmount, uint64 expiry) external;
+
+    /**
+     * @notice Emits the HoldUpdated event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param newUsdAmount New USD value authorized by the hold
+     */
+    function emitHoldUpdated(address safe, bytes32 authId, uint256 newUsdAmount) external;
+
+    /**
+     * @notice Emits the HoldCompleted event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param txId Transaction identifier of the settlement
+     * @param finalUsd Final settled USD value
+     */
+    function emitHoldCompleted(address safe, bytes32 authId, bytes32 txId, uint256 finalUsd) external;
+
+    /**
+     * @notice Emits the HoldReleased event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     */
+    function emitHoldReleased(address safe, bytes32 authId) external;
     
     /**
      * @notice Emits the SettlementDispatcheUpdated event

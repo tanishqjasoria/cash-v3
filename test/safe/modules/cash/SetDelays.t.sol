@@ -9,6 +9,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         uint64 newWithdrawalDelay = 120; // 2 minutes
         uint64 newSpendLimitDelay = 7200; // 2 hours
         uint64 newModeDelay = 300; // 5 minutes
+        uint64 newHoldDuration = 7 days;
 
         // Expect event to be emitted
         vm.expectEmit(true, true, true, true);
@@ -16,7 +17,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
 
         // Set new delays
         vm.prank(owner);
-        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay);
+        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay, newHoldDuration);
 
         // Verify the values were updated
         (uint64 updatedWithdrawalDelay, uint64 updatedSpendLimitDelay, uint64 updatedModeDelay) = cashModule.getDelays();
@@ -24,6 +25,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         assertEq(updatedWithdrawalDelay, newWithdrawalDelay, "Withdrawal delay not updated correctly");
         assertEq(updatedSpendLimitDelay, newSpendLimitDelay, "Spend limit delay not updated correctly");
         assertEq(updatedModeDelay, newModeDelay, "Mode delay not updated correctly");
+        assertEq(cashModule.getHoldDuration(), newHoldDuration, "Hold duration not updated correctly");
     }
 
     function test_setDelays_succeeds_whenSettingToZero() public {
@@ -31,6 +33,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         uint64 newWithdrawalDelay = 0;
         uint64 newSpendLimitDelay = 0;
         uint64 newModeDelay = 0;
+        uint64 newHoldDuration = 0;
 
         // Expect event to be emitted
         vm.expectEmit(true, true, true, true);
@@ -38,7 +41,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
 
         // Set new delays
         vm.prank(owner);
-        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay);
+        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay, newHoldDuration);
 
         // Verify the values were updated
         (uint64 updatedWithdrawalDelay, uint64 updatedSpendLimitDelay, uint64 updatedModeDelay) = cashModule.getDelays();
@@ -46,6 +49,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         assertEq(updatedWithdrawalDelay, newWithdrawalDelay, "Withdrawal delay not updated correctly");
         assertEq(updatedSpendLimitDelay, newSpendLimitDelay, "Spend limit delay not updated correctly");
         assertEq(updatedModeDelay, newModeDelay, "Mode delay not updated correctly");
+        assertEq(cashModule.getHoldDuration(), newHoldDuration, "Hold duration not updated correctly");
     }
 
     function test_setDelays_succeeds_whenSettingToMaxValue() public {
@@ -53,6 +57,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         uint64 newWithdrawalDelay = type(uint64).max;
         uint64 newSpendLimitDelay = type(uint64).max;
         uint64 newModeDelay = type(uint64).max;
+        uint64 newHoldDuration = type(uint64).max;
 
         // Expect event to be emitted
         vm.expectEmit(true, true, true, true);
@@ -60,7 +65,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
 
         // Set new delays
         vm.prank(owner);
-        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay);
+        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay, newHoldDuration);
 
         // Verify the values were updated
         (uint64 updatedWithdrawalDelay, uint64 updatedSpendLimitDelay, uint64 updatedModeDelay) = cashModule.getDelays();
@@ -68,6 +73,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
         assertEq(updatedWithdrawalDelay, newWithdrawalDelay, "Withdrawal delay not updated correctly");
         assertEq(updatedSpendLimitDelay, newSpendLimitDelay, "Spend limit delay not updated correctly");
         assertEq(updatedModeDelay, newModeDelay, "Mode delay not updated correctly");
+        assertEq(cashModule.getHoldDuration(), newHoldDuration, "Hold duration not updated correctly");
     }
 
     function test_setDelays_fails_whenCalledByNonController() public {
@@ -81,7 +87,7 @@ contract CashModuleSetDelaysTest is CashModuleTestSetup {
 
         vm.prank(notOwner);
         vm.expectRevert(ICashModule.OnlyCashModuleController.selector);
-        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay);
+        cashModule.setDelays(newWithdrawalDelay, newSpendLimitDelay, newModeDelay, 7 days);
 
         // Verify the values were not updated
         (uint64 updatedWithdrawalDelay, uint64 updatedSpendLimitDelay, uint64 updatedModeDelay) = cashModule.getDelays();

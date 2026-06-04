@@ -5,6 +5,7 @@ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import { IDebtManager } from "../../../../../src/interfaces/IDebtManager.sol";
 import { BinSponsor, Cashback } from "../../../../../src/interfaces/ICashModule.sol";
+import { IPendingHolds } from "../../../../../src/interfaces/IPendingHolds.sol";
 import { UpgradeableProxy } from "../../../../../src/utils/UpgradeableProxy.sol";
 import { CashEventEmitter, CashModuleTestSetup, Mode } from "../CashModuleTestSetup.t.sol";
 import { PriceProvider } from "../../../../../src/oracle/PriceProvider.sol";
@@ -21,7 +22,7 @@ contract DebtManagerLiquidationTest is CashModuleTestSetup {
         super.setUp();
 
         vm.prank(owner);
-        cashModule.setDelays(60, 3600, 0); // set credit mode delay to 0
+        cashModule.setDelays(60, 3600, 0, 0); // set credit mode delay to 0
 
         _setMode(Mode.Credit);
 
@@ -655,7 +656,91 @@ contract DebtManagerLiquidationTest is CashModuleTestSetup {
         
         vm.expectRevert(IDebtManager.CannotLiquidateYet.selector);
         debtManager.liquidate(address(safe), address(usdc), collateralTokenPreference);
-        
+
         vm.stopPrank();
+    }
+
+    function test_liquidation_doesNotSeizeDebitHeldCollateral() public {
+        // A DEBIT hold reserves the user's own collateral tokens (always a borrow token; here
+        // usdc is both a borrow token and a collateral token) for an imminent card settlement.
+        // The liquidation seizure path must not take collateral reserved by such a hold.
+
+        // Reproduce the liquidatable setup used by test_liquidate_chargesCorrectAmount.
+        deal(address(usdc), address(safe), borrowAmt);
+        vm.prank(etherFiWallet);
+        cashModule.repay(address(safe), address(usdc), borrowAmt);
+
+        priceProvider = PriceProvider(
+            address(new MockPriceProvider(mockWeETHPriceInUsd, address(usdc)))
+        );
+        vm.prank(owner);
+        dataProvider.setPriceProvider(address(priceProvider));
+
+        borrowAmt = debtManager.remainingBorrowingCapacityInUSD(address(safe));
+
+        address[] memory spendTokens = new address[](1);
+        spendTokens[0] = address(usdc);
+        uint256[] memory spendAmounts = new uint256[](1);
+        spendAmounts[0] = borrowAmt;
+
+        Cashback[] memory cashbacks;
+
+        // borrow at the mock price so the position is well-defined
+        vm.prank(etherFiWallet);
+        cashModule.spend(address(safe), keccak256("newTxId"), BinSponsor.Reap, spendTokens, spendAmounts, cashbacks);
+
+        // give the safe a usdc collateral balance that the debit hold will reserve and the
+        // liquidator will try to seize first
+        uint256 safeUsdcCollateral = 100e6;
+        deal(address(usdc), address(safe), safeUsdcCollateral);
+
+        // drop weETH price + lower both collateral thresholds so the safe is liquidatable
+        // even though it holds usdc collateral, and the liquidator wants the entire balance
+        uint256 newPrice = 1000e6; // 1000 USD per weETH
+        vm.startPrank(owner);
+        MockPriceProvider(address(priceProvider)).setPrice(newPrice);
+
+        IDebtManager.CollateralTokenConfig memory lowConfig;
+        lowConfig.ltv = 5e18;
+        lowConfig.liquidationThreshold = 10e18;
+        lowConfig.liquidationBonus = 5e18;
+        debtManager.setCollateralTokenConfig(address(weETH), lowConfig);
+        debtManager.setCollateralTokenConfig(address(usdc), lowConfig);
+        vm.stopPrank();
+
+        assertEq(debtManager.liquidatable(address(safe)), true);
+
+        // switch to debit (modeDelay == 0 in this setUp so it is immediate) and place a debit
+        // hold reserving most of the safe's usdc collateral
+        _setMode(Mode.Debit);
+        uint256 heldUsd = (safeUsdcCollateral * 9) / 10; // reserve 90% of the usdc collateral
+        address[] memory ht = new address[](1);
+        ht[0] = address(usdc);
+        uint256[] memory hu = new uint256[](1);
+        hu[0] = heldUsd;
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), keccak256("liqhold"), Mode.Debit, ht, hu);
+        uint256 heldReserved = cashModule.getDebitHoldReservation(address(safe), address(usdc));
+        assertGt(heldReserved, 0);
+
+        // usdc is first in preference so the liquidator drains it before touching weETH
+        address[] memory collateralTokenPreference = new address[](2);
+        collateralTokenPreference[0] = address(usdc);
+        collateralTokenPreference[1] = address(weETH);
+
+        uint256 currentBorrowAmt = debtManager.borrowingOf(address(safe), address(usdc));
+        deal(address(usdc), owner, currentBorrowAmt + 1);
+        vm.startPrank(owner);
+        IERC20(address(usdc)).approve(address(debtManager), currentBorrowAmt + 1);
+
+        uint256 safeUsdcBefore = IERC20(address(usdc)).balanceOf(address(safe));
+        debtManager.liquidate(address(safe), address(usdc), collateralTokenPreference);
+        vm.stopPrank();
+
+        uint256 safeUsdcAfter = IERC20(address(usdc)).balanceOf(address(safe));
+        // the held usdc must NOT have been seized
+        assertGe(safeUsdcAfter, heldReserved);
+        // sanity: the unheld portion was available to seize
+        assertLe(safeUsdcAfter, safeUsdcBefore);
     }
 }

@@ -6,6 +6,7 @@ import { EnumerableSetLib } from "solady/utils/EnumerableSetLib.sol";
 import { IDebtManager } from "../interfaces/IDebtManager.sol";
 import { IEtherFiDataProvider } from "../interfaces/IEtherFiDataProvider.sol";
 import { IPriceProvider } from "../interfaces/IPriceProvider.sol";
+import { Hold } from "./IPendingHolds.sol";
 import { SpendingLimit, SpendingLimitLib } from "../libraries/SpendingLimitLib.sol";
 
 // /**
@@ -501,9 +502,10 @@ interface ICashModule {
      * @param withdrawalDelay Delay in seconds before a withdrawal can be finalized
      * @param spendLimitDelay Delay in seconds before spending limit changes take effect
      * @param modeDelay Delay in seconds before a mode change takes effect
+     * @param holdDuration Delay in seconds before a hold expires
      * @custom:throws OnlyCashModuleController if caller doesn't have the controller role
      */
-    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay) external;
+    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay, uint64 holdDuration) external;
 
     /**
      * @notice Sets the operating mode for a safe
@@ -640,4 +642,9 @@ interface ICashModule {
      * @return SafeTiers Tier of the safe
      */
     function getSafeTier(address safe) external view returns (SafeTiers);
+
+    function getDebitHoldReservation(address safe, address token) external view returns (uint256);
+    function getCreditHeldUsd(address safe) external view returns (uint256);
+    function getHoldDuration() external view returns (uint64);
+    function getHold(bytes32 authId) external view returns (Hold memory);
 }

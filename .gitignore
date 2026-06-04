@@ -9,6 +9,7 @@ out/
 
 # Docs
 docs/
+audit-context/
 
 # Dotenv file
 .env

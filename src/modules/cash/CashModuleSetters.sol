@@ -30,7 +30,7 @@ contract CashModuleSetters is CashModuleStorageContract {
     using SpendingLimitLib for SpendingLimit;
     using ArrayDeDupLib for address[];
 
-    constructor(address _etherFiDataProvider) CashModuleStorageContract(_etherFiDataProvider) { 
+    constructor(address _etherFiDataProvider) CashModuleStorageContract(_etherFiDataProvider) {
         _disableInitializers();
     }
 
@@ -115,16 +115,18 @@ contract CashModuleSetters is CashModuleStorageContract {
      * @param withdrawalDelay Delay in seconds before a withdrawal can be finalized
      * @param spendLimitDelay Delay in seconds before spending limit changes take effect
      * @param modeDelay Delay in seconds before a mode change takes effect
+     * @param holdDuration Delay in seconds before a hold expires
      * @custom:throws OnlyCashModuleController if caller doesn't have the controller role
      */
 
-    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay) external {
+    function setDelays(uint64 withdrawalDelay, uint64 spendLimitDelay, uint64 modeDelay, uint64 holdDuration) external {
         if (!roleRegistry().hasRole(CASH_MODULE_CONTROLLER_ROLE, msg.sender)) revert OnlyCashModuleController();
         CashModuleStorage storage $ = _getCashModuleStorage();
 
         $.withdrawalDelay = withdrawalDelay;
         $.spendLimitDelay = spendLimitDelay;
         $.modeDelay = modeDelay;
+        $.holdDuration = holdDuration;
 
         $.cashEventEmitter.emitSetDelays(withdrawalDelay, spendLimitDelay, modeDelay);
     }
@@ -309,7 +311,10 @@ contract CashModuleSetters is CashModuleStorageContract {
         uint256 len = tokens.length;
         if (len != amounts.length) revert ArrayLengthMismatch();
         for (uint256 i = 0; i < len;) {
-            if (IERC20(tokens[i]).balanceOf(safe) < amounts[i]) revert InsufficientBalance();
+            uint256 bal = IERC20(tokens[i]).balanceOf(safe);
+            uint256 reserved = _pendingWithdrawalAmount(safe, tokens[i]) + getDebitHoldReservation(safe, tokens[i]);
+            uint256 available = reserved > bal ? 0 : bal - reserved;
+            if (amounts[i] > available) revert InsufficientBalance();
 
             unchecked {
                 ++i;
@@ -346,5 +351,67 @@ function _requestWithdrawal(address safe, address[] memory tokens, uint256[] mem
         _getDebtManager().ensureHealth(safe);
 
         if ($.withdrawalDelay == 0) _processWithdrawal(safe);
+    }
+
+    /**
+     * @notice Repays borrowed tokens
+     * @dev Only callable by EtherFi wallet for valid EtherFi Safe addresses
+     * @param safe Address of the EtherFi Safe
+     * @param token Address of the token to repay
+     * @param amountInUsd Amount to repay in USD
+     * @custom:throws OnlyBorrowToken if token is not a valid borrow token
+     */
+    function repay(address safe, address token, uint256 amountInUsd) public whenNotPaused nonReentrant onlyEtherFiWallet onlyEtherFiSafe(safe) {
+        IDebtManager debtManager = _getDebtManager();
+        if (!_isBorrowToken(debtManager, token)) revert OnlyBorrowToken();
+        _repay(safe, debtManager, token, amountInUsd);
+    }
+
+    /**
+     * @dev Internal function to execute the repayment transaction
+     * @param safe Address of the EtherFi Safe
+     * @param debtManager Reference to the debt manager contract
+     * @param token Address of the token to repay
+     * @param amountInUsd Amount to repay in USD
+     * @custom:throws AmountZero if the converted amount is zero
+     */
+    function _repay(address safe, IDebtManager debtManager, address token, uint256 amountInUsd) internal {
+        uint256 amount = IDebtManager(debtManager).convertUsdToCollateralToken(token, amountInUsd);
+        if (amount == 0) revert AmountZero();
+        _cancelWithdrawalRequestIfNecessary(safe, token, amount);
+
+        address[] memory to = new address[](3);
+        bytes[] memory data = new bytes[](3);
+        uint256[] memory values = new uint256[](3);
+
+        to[0] = token;
+        to[1] = address(debtManager);
+        to[2] = token;
+
+        data[0] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), amount);
+        data[1] = abi.encodeWithSelector(IDebtManager.repay.selector, safe, token, amount);
+        data[2] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), 0);
+
+        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
+        _getCashModuleStorage().cashEventEmitter.emitRepayDebtManager(safe, token, amount, amountInUsd);
+    }
+
+    /**
+     * @dev Falldown to the CashModuleHolds facet (2nd fallback hop)
+     * @notice This is a catch all for all functions not declared in core or setters
+     */
+    // solhint-disable-next-line no-complex-fallback
+    fallback() external {
+        address holdsImpl = getCashModuleHolds();
+        if (holdsImpl == address(0)) revert CashModuleHoldsNotSet();
+        // solhint-disable-next-line no-inline-assembly
+        assembly ("memory-safe") {
+            calldatacopy(0, 0, calldatasize())
+            let result := delegatecall(gas(), holdsImpl, 0, calldatasize(), 0, 0)
+            returndatacopy(0, 0, returndatasize())
+            switch result
+            case 0 { revert(0, returndatasize()) }
+            default { return(0, returndatasize()) }
+        }
     }
 }

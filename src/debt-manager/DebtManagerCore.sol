@@ -205,8 +205,21 @@ contract DebtManagerCore is DebtManagerStorageContract {
             }
         }
 
-        (, uint256 totalBorrowings) = borrowingOf(user);
+        uint256 totalBorrowings = _effectiveBorrowings(user);
         return (totalMaxBorrow, totalBorrowings);
+    }
+
+    /**
+     * @notice Total borrowings counted for capacity and health checks, including credit-mode holds
+     * @dev Credit holds are virtual borrowings reserved at card-auth time. They consume borrowing
+     *      capacity and count toward LTV health, but are intentionally excluded from `liquidatable`
+     *      and from interest accrual (a hold is not yet a realized debt).
+     * @param user Address of the user
+     * @return Effective borrowings in USD with 6 decimals
+     */
+    function _effectiveBorrowings(address user) internal view returns (uint256) {
+        (, uint256 totalBorrowings) = borrowingOf(user);
+        return totalBorrowings + ICashModule(etherFiDataProvider.getCashModule()).getCreditHeldUsd(user);
     }
 
     /**
@@ -215,8 +228,7 @@ contract DebtManagerCore is DebtManagerStorageContract {
      * @param user Address of the user to check
      */
     function ensureHealth(address user) public view {
-        (, uint256 totalBorrowings) = borrowingOf(user);
-        if (totalBorrowings > getMaxBorrowAmount(user, true)) revert AccountUnhealthy();
+        if (_effectiveBorrowings(user) > getMaxBorrowAmount(user, true)) revert AccountUnhealthy();
     }
 
     /**
@@ -226,9 +238,9 @@ contract DebtManagerCore is DebtManagerStorageContract {
      */
     function remainingBorrowingCapacityInUSD(address user) public view returns (uint256) {
         uint256 maxBorrowingAmount = getMaxBorrowAmount(user, true);
-        (, uint256 currentBorrowingWithInterest) = borrowingOf(user);
+        uint256 effective = _effectiveBorrowings(user);
 
-        return maxBorrowingAmount > currentBorrowingWithInterest ? maxBorrowingAmount - currentBorrowingWithInterest : 0;
+        return maxBorrowingAmount > effective ? maxBorrowingAmount - effective : 0;
     }
 
     /**
@@ -620,7 +632,7 @@ contract DebtManagerCore is DebtManagerStorageContract {
             if (!isCollateralToken(collateralToken)) revert NotACollateralToken();
 
             uint256 collateralAmountForDebt = convertUsdToCollateralToken(collateralToken, repayDebtUsdAmt);
-            uint256 totalCollateral = IERC20(collateralToken).balanceOf(user);
+            uint256 totalCollateral = _unheldCollateralBalance(user, collateralToken);
 
             uint256 netCollateralRepayValue = (totalCollateral * HUNDRED_PERCENT) / (HUNDRED_PERCENT + $.collateralTokenConfig[collateralToken].liquidationBonus);
             uint256 maxBonus = totalCollateral - netCollateralRepayValue;
@@ -655,6 +667,20 @@ contract DebtManagerCore is DebtManagerStorageContract {
         }
 
         return (collateral, repayDebtUsdAmt);
+    }
+
+    /**
+     * @notice Returns the collateral balance available for seizure, excluding tokens reserved by debit holds
+     * @dev Debit holds reserve a user's own collateral for an imminent card settlement. The result is
+     *      clamped to zero so a reservation larger than the raw balance never underflows.
+     * @param user Address whose collateral balance is queried
+     * @param collateralToken Collateral token to query
+     * @return Unheld collateral balance in token units
+     */
+    function _unheldCollateralBalance(address user, address collateralToken) internal view returns (uint256) {
+        uint256 rawBalance = IERC20(collateralToken).balanceOf(user);
+        uint256 heldForCards = ICashModule(etherFiDataProvider.getCashModule()).getDebitHoldReservation(user, collateralToken);
+        return heldForCards >= rawBalance ? 0 : rawBalance - heldForCards;
     }
 
     /**

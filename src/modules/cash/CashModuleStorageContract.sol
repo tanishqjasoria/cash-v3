@@ -7,11 +7,12 @@ import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/Mes
 import { EnumerableSetLib } from "solady/utils/EnumerableSetLib.sol";
 import { IBridgeModule } from "../../interfaces/IBridgeModule.sol";
 import { ICashEventEmitter } from "../../interfaces/ICashEventEmitter.sol";
-import { Mode, SafeCashConfig, SafeData, SafeTiers, WithdrawalRequest } from "../../interfaces/ICashModule.sol";
+import { BinSponsor, Cashback, CashbackTokens, Mode, SafeCashConfig, SafeData, SafeTiers, WithdrawalRequest } from "../../interfaces/ICashModule.sol";
 import { ICashbackDispatcher } from "../../interfaces/ICashbackDispatcher.sol";
 import { IDebtManager } from "../../interfaces/IDebtManager.sol";
 import { IEtherFiDataProvider } from "../../interfaces/IEtherFiDataProvider.sol";
 import { IEtherFiSafe } from "../../interfaces/IEtherFiSafe.sol";
+import { Hold, HoldStatus } from "../../interfaces/IPendingHolds.sol";
 import { ArrayDeDupLib } from "../../libraries/ArrayDeDupLib.sol";
 import { CashVerificationLib } from "../../libraries/CashVerificationLib.sol";
 import { SignatureUtils } from "../../libraries/SignatureUtils.sol";
@@ -29,6 +30,7 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
     using SpendingLimitLib for SpendingLimit;
     using MessageHashUtils for bytes32;
     using ArrayDeDupLib for address[];
+    using EnumerableSetLib for EnumerableSetLib.Bytes32Set;
 
     /**
      * @dev Storage structure for CashModule using ERC-7201 namespaced diamond storage pattern
@@ -71,6 +73,20 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         address settlementDispatcherPix;
         /// @notice Address of the SettlementDispatcher for CardOrder
         address settlementDispatcherCardOrder;
+        /// @notice Per-authId pending hold records
+        mapping(bytes32 authId => Hold hold) holds;
+        /// @notice Running sum of active DEBIT hold reservations per (safe, token), token units
+        mapping(address safe => mapping(address token => uint256 reserved)) debitHeld;
+        /// @notice Running sum of active CREDIT hold virtual borrows per safe, 6-dec USD
+        mapping(address safe => uint256 creditUsd) creditHeldUsd;
+        /// @notice Running sum of OPEN hold usdAmount per safe (spending-limit shadow)
+        mapping(address safe => uint256 openUsd) openHoldUsdTotal;
+        /// @notice Set of open authIds per safe (off-hot-path: sweeps + views)
+        mapping(address safe => EnumerableSetLib.Bytes32Set ids) openHoldIds;
+        /// @notice Delay in seconds before a hold expires (days-scale)
+        uint64 holdDuration;
+        /// @notice Address of the CashModuleHolds facet (2nd fallback hop)
+        address cashModuleHolds;
     }
 
     // keccak256(abi.encode(uint256(keccak256("etherfi.storage.CashModuleStorage")) - 1)) & ~bytes32(uint256(0xff))
@@ -162,6 +178,9 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
     /// @notice Error thrown when a withdrawal request is made by an invalid address or to an invalid recipient
     error InvalidWithdrawRequest();
 
+    /// @notice Error thrown when the CashModuleHolds facet address is not set
+    error CashModuleHoldsNotSet();
+
     constructor(address _etherFiDataProvider) ModuleBase(_etherFiDataProvider) { 
         _disableInitializers();
     }
@@ -182,6 +201,61 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
      */
     function _getDebtManager() internal view returns (IDebtManager) {
         return _getCashModuleStorage().debtManager;
+    }
+
+    /**
+     * @notice Gets the settlement dispatcher address for a bin sponsor
+     * @param binSponsor Bin sponsor for which the settlement dispatcher needs to be returned
+     * @return settlementDispatcher The address of the settlement dispatcher
+     * @custom:throws SettlementDispatcherNotSetForBinSponsor If the settlement dispatcher is address(0) for the bin sponsor
+     */
+    function _getSettlementDispatcher(BinSponsor binSponsor) internal view returns (address settlementDispatcher) {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+        if (binSponsor == BinSponsor.Rain) settlementDispatcher = $.settlementDispatcherRain;
+        else if (binSponsor == BinSponsor.PIX) settlementDispatcher = $.settlementDispatcherPix;
+        else if (binSponsor == BinSponsor.CardOrder) settlementDispatcher = $.settlementDispatcherCardOrder;
+        else settlementDispatcher = $.settlementDispatcherReap;
+        if (settlementDispatcher == address(0)) revert SettlementDispatcherNotSetForBinSponsor();
+    }
+
+    /// @notice DEBIT hold reservation for a (safe, token), token units. O(1).
+    function getDebitHoldReservation(address safe, address token) public view returns (uint256) {
+        return _getCashModuleStorage().debitHeld[safe][token];
+    }
+
+    /// @notice Address of the CashModuleHolds facet (2nd fallback hop).
+    function getCashModuleHolds() public view returns (address) {
+        return _getCashModuleStorage().cashModuleHolds;
+    }
+
+    /// @dev Adds an active hold's reservation to the running aggregates and open-id set.
+    function _activate(CashModuleStorage storage $, bytes32 authId) internal {
+        Hold storage h = $.holds[authId];
+        if (h.mode == Mode.Credit) $.creditHeldUsd[h.safe] += h.usdAmount;
+        else {
+            uint256 len = h.tokens.length;
+            for (uint256 i = 0; i < len;) {
+                $.debitHeld[h.safe][h.tokens[i]] += h.amounts[i];
+                unchecked { ++i; }
+            }
+        }
+        $.openHoldUsdTotal[h.safe] += h.usdAmount;
+        $.openHoldIds[h.safe].add(authId);
+    }
+
+    /// @dev Removes a hold's reservation from the running aggregates and open-id set.
+    function _deactivate(CashModuleStorage storage $, bytes32 authId) internal {
+        Hold storage h = $.holds[authId];
+        if (h.mode == Mode.Credit) $.creditHeldUsd[h.safe] -= h.usdAmount;
+        else {
+            uint256 len = h.tokens.length;
+            for (uint256 i = 0; i < len;) {
+                $.debitHeld[h.safe][h.tokens[i]] -= h.amounts[i];
+                unchecked { ++i; }
+            }
+        }
+        $.openHoldUsdTotal[h.safe] -= h.usdAmount;
+        $.openHoldIds[h.safe].remove(authId);
     }
 
     /**
@@ -217,8 +291,10 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
     function _cancelWithdrawalRequestIfNecessary(address safe, address token, uint256 amount) internal {
         SafeCashConfig storage safeCashConfig = _getCashModuleStorage().safeCashConfig[safe];
         uint256 balance = IERC20(token).balanceOf(safe);
+        uint256 held = getDebitHoldReservation(safe, token);
+        uint256 spendable = held > balance ? 0 : balance - held;
 
-        if (amount > balance) revert InsufficientBalance();
+        if (amount > spendable) revert InsufficientBalance();
 
         uint256 len = safeCashConfig.pendingWithdrawalRequest.tokens.length;
         uint256 tokenIndex = len;
@@ -235,9 +311,20 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
         // If the token does not exist in withdrawal request, return
         if (tokenIndex == len) return;
 
-        if (amount + safeCashConfig.pendingWithdrawalRequest.amounts[tokenIndex] > balance) {
+        if (amount + safeCashConfig.pendingWithdrawalRequest.amounts[tokenIndex] > spendable) {
             _cancelOldWithdrawal(safe);
         }
+    }
+
+    /// @dev Pending withdrawal amount for (safe, token) by scanning the single request. Internal (base-accessible).
+    function _pendingWithdrawalAmount(address safe, address token) internal view returns (uint256) {
+        WithdrawalRequest storage wr = _getCashModuleStorage().safeCashConfig[safe].pendingWithdrawalRequest;
+        uint256 len = wr.tokens.length;
+        for (uint256 i = 0; i < len;) {
+            if (wr.tokens[i] == token) return wr.amounts[i];
+            unchecked { ++i; }
+        }
+        return 0;
     }
 
     /**
@@ -248,6 +335,99 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
      */
     function _isBorrowToken(IDebtManager debtManager, address token) internal view returns (bool) {
         return debtManager.isBorrowToken(token);
+    }
+
+    /**
+     * @notice Gets the pending cashback amount for an account in USD for a specific token
+     * @dev Returns the amount of cashback waiting to be claimed
+     * @param account Address of the account (safe or spender)
+     * @param token Address of tokens for cashback
+     * @return Pending cashback amount in USD for the token
+     */
+    function getPendingCashbackForToken(address account, address token) public view returns (uint256) {
+        return _getCashModuleStorage().pendingCashbackForTokenInUsd[account][token];
+    }
+
+    /**
+     * @notice Attempts to retrieve pending cashback for a user
+     * @dev Calls the cashback dispatcher to clear pending cashback and updates storage if successful
+     * @param user Address of the user who may have pending cashback
+     * @param token Address of the cashback token
+     */
+    function _retrievePendingCashback(address user, address token) internal {
+        CashModuleStorage storage $ = _getCashModuleStorage();
+
+        uint256 amountInUsd = getPendingCashbackForToken(user, token);
+
+        if (amountInUsd > 0) {
+            try $.cashbackDispatcher.clearPendingCashback(user, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
+                if (paid) {
+                    $.cashEventEmitter.emitPendingCashbackClearedEvent(user, token, cashbackAmountInToken, amountInUsd);
+                    delete $.pendingCashbackForTokenInUsd[user][token];
+                }
+            } catch {}
+        }
+    }
+
+    /**
+     * @notice Processes cashback for a spending transaction
+     * @dev Calculates and distributes cashback
+     * @param $ Storage reference to the CashModuleStorage
+     * @param cashbacks Array of Cashback struct
+     */
+    function _cashback(CashModuleStorage storage $, address safe, uint256 spendAmount, Cashback[] calldata cashbacks) internal {
+        uint256 len = cashbacks.length;
+
+        for (uint256 i = 0; i < len; ) {
+            address to = cashbacks[i].to;
+            if (to == address(0)) continue;
+            CashbackTokens[] memory cashbackTokens = cashbacks[i].cashbackTokens;
+
+            for(uint256 j = 0; j < cashbackTokens.length; ) {
+                address token = cashbackTokens[j].token;
+                _retrievePendingCashback(to, token);
+
+                uint256 amountInUsd = cashbackTokens[j].amountInUsd;
+                $.safeCashConfig[to].totalCashbackEarnedInUsd += amountInUsd;
+
+                if (amountInUsd != 0) {
+                    try $.cashbackDispatcher.cashback(to, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
+                        if (!paid) $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
+                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, cashbackAmountInToken, amountInUsd, cashbackTokens[j].cashbackType, paid);
+                    } catch {
+                        $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
+                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, 0, amountInUsd, cashbackTokens[j].cashbackType, false);
+                    }
+                }
+
+                unchecked {
+                    ++j;
+                }
+            }
+
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    /**
+     * @dev Executes ERC20 transfers of `amounts[i]` of `tokens[i]` from the safe to the settlement
+     *      dispatcher for the given bin sponsor. Shared by debit spend and debit hold settlement.
+     */
+    function _executeDebitTransfers(address safe, BinSponsor binSponsor, address[] memory tokens, uint256[] memory amounts) internal {
+        address[] memory to = new address[](tokens.length);
+        bytes[] memory data = new bytes[](tokens.length);
+        uint256[] memory values = new uint256[](tokens.length);
+
+        address settlementDispatcher = _getSettlementDispatcher(binSponsor);
+
+        for (uint256 i = 0; i < tokens.length; i++) {
+            to[i] = tokens[i];
+            data[i] = abi.encodeWithSelector(IERC20.transfer.selector, settlementDispatcher, amounts[i]);
+            values[i] = 0;
+        }
+        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
     }
 
     /**
@@ -308,6 +488,19 @@ contract CashModuleStorageContract is UpgradeableProxy, ModuleBase {
             if (msg.sender != $$.pendingWithdrawalRequest.recipient) revert OnlyModuleThatRequestedCanWithdraw();
         }
         _areAssetsWithdrawable($, $$.pendingWithdrawalRequest.tokens);
+
+        // Re-validate the request against current debit-hold reservations
+        {
+            uint256 wlen = $$.pendingWithdrawalRequest.tokens.length;
+            for (uint256 k = 0; k < wlen;) {
+                address wt = $$.pendingWithdrawalRequest.tokens[k];
+                uint256 wbal = IERC20(wt).balanceOf(safe);
+                uint256 wheld = getDebitHoldReservation(safe, wt);
+                uint256 wavail = wheld > wbal ? 0 : wbal - wheld;
+                if ($$.pendingWithdrawalRequest.amounts[k] > wavail) revert InsufficientBalance();
+                unchecked { ++k; }
+            }
+        }
 
         address recipient = $$.pendingWithdrawalRequest.recipient;
         uint256 len = $$.pendingWithdrawalRequest.tokens.length;

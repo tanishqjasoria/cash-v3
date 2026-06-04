@@ -93,6 +93,17 @@ contract CashModuleCore is CashModuleStorageContract {
     }
 
     /**
+     * @notice Sets the CashModuleHolds facet address (2nd fallback hop)
+     * @dev Only callable by accounts with CASH_MODULE_CONTROLLER_ROLE
+     * @param newCashModuleHolds Address of the CashModuleHolds implementation
+     */
+    function setCashModuleHoldsAddress(address newCashModuleHolds) external {
+        if (!roleRegistry().hasRole(CASH_MODULE_CONTROLLER_ROLE, msg.sender)) revert OnlyCashModuleController();
+        if (newCashModuleHolds == address(0)) revert InvalidInput();
+        _getCashModuleStorage().cashModuleHolds = newCashModuleHolds;
+    }
+
+    /**
      * @notice Returns the address of CashEventEmitter contract
      * @return CashEventEmitter contract address
      */
@@ -168,17 +179,6 @@ contract CashModuleCore is CashModuleStorageContract {
             mstore(data, m)
         }
     }
- 
-    /**
-     * @notice Gets the pending cashback amount for an account in USD for a specific token
-     * @dev Returns the amount of cashback waiting to be claimed
-     * @param account Address of the account (safe or spender)
-     * @param token Address of tokens for cashback
-     * @return Pending cashback amount in USD for the token
-     */
-    function getPendingCashbackForToken(address account, address token) public view returns (uint256) {
-        return _getCashModuleStorage().pendingCashbackForTokenInUsd[account][token];
-    }
 
     /**
      * @notice Gets the settlement dispatcher address
@@ -188,12 +188,7 @@ contract CashModuleCore is CashModuleStorageContract {
      * @custom:throws SettlementDispatcherNotSetForBinSponsor If the address of the settlement dispatcher is address(0) for bin sponsor
      */
     function getSettlementDispatcher(BinSponsor binSponsor) public view returns (address settlementDispatcher) {
-        if (binSponsor == BinSponsor.Rain) settlementDispatcher = _getCashModuleStorage().settlementDispatcherRain;
-        else if (binSponsor == BinSponsor.PIX) settlementDispatcher = _getCashModuleStorage().settlementDispatcherPix;
-        else if (binSponsor == BinSponsor.CardOrder) settlementDispatcher = _getCashModuleStorage().settlementDispatcherCardOrder;
-        else settlementDispatcher = _getCashModuleStorage().settlementDispatcherReap;
-
-        if (settlementDispatcher == address(0)) revert SettlementDispatcherNotSetForBinSponsor();
+        return _getSettlementDispatcher(binSponsor);
     }
 
     /**
@@ -424,12 +419,14 @@ contract CashModuleCore is CashModuleStorageContract {
         for (uint256 i = 0; i < tokens.length; i++) {
             if (!_isBorrowToken($.debtManager, tokens[i])) revert UnsupportedToken();
             amounts[i] = $.debtManager.convertUsdToCollateralToken(tokens[i], amountsInUsd[i]);
-            if (IERC20(tokens[i]).balanceOf(safe) < amounts[i]) revert InsufficientBalance();
-            
+            uint256 _bal = IERC20(tokens[i]).balanceOf(safe);
+            uint256 _held = getDebitHoldReservation(safe, tokens[i]);
+            if (amounts[i] + _held > _bal) revert InsufficientBalance();
+
             _cancelWithdrawalRequestIfNecessary(safe, tokens[i], amounts[i]);
         }
 
-        _spendDebit(safe, binSponsor, tokens, amounts);
+        _executeDebitTransfers(safe, binSponsor, tokens, amounts);
 
         $.cashEventEmitter.emitSpend(safe, txId, binSponsor, tokens, amounts, amountsInUsd, totalSpendingInUsd, Mode.Debit);
         
@@ -440,157 +437,6 @@ contract CashModuleCore is CashModuleStorageContract {
             _cancelOldWithdrawal(safe);
             $.debtManager.ensureHealth(safe);
         }
-    }
-
-    function _spendDebit(address safe, BinSponsor binSponsor,  address[] calldata tokens, uint256[] memory amounts) internal {
-        // Execute transfers to settlement dispatcher for all tokens
-        address[] memory to = new address[](tokens.length);
-        bytes[] memory data = new bytes[](tokens.length);
-        uint256[] memory values = new uint256[](tokens.length);
-        
-        address settlementDispatcher = getSettlementDispatcher(binSponsor);
-        
-        for (uint256 i = 0; i < tokens.length; i++) {
-            to[i] = tokens[i];
-            data[i] = abi.encodeWithSelector(IERC20.transfer.selector, settlementDispatcher, amounts[i]);
-            values[i] = 0;
-        }
-        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
-    }
-    
-    /**
-     * @notice Clears pending cashback for users
-     * @param users Addresses of users to clear the pending cashback for
-     * @param tokens Addresses of cashback tokens
-     */
-    function clearPendingCashback(address[] calldata users, address[] calldata tokens) external nonReentrant whenNotPaused {
-        uint256 len = users.length;
-        if (len == 0) revert InvalidInput();
-        if (tokens.length > 1) tokens.checkDuplicates();
-        if (len > 1) users.checkDuplicates();
-        
-        for (uint256 i = 0; i < len; ) {
-            if (users[i] == address(0)) revert InvalidInput();
-            
-            for(uint256 j = 0; j < tokens.length; ) {
-                if (tokens[j] == address(0)) revert InvalidInput();
-                
-                _retrievePendingCashback(users[i], tokens[j]);
-                unchecked {
-                    ++j;
-                }
-            }
-
-            unchecked {
-                ++i;
-            }
-        }
-    }
-
-    /**
-     * @notice Attempts to retrieve pending cashback for a user
-     * @dev Calls the cashback dispatcher to clear pending cashback and updates storage if successful
-     * @param user Address of the user who may have pending cashback
-     * @param token Address of the cashback token
-     */
-    function _retrievePendingCashback(address user, address token) internal {
-        CashModuleStorage storage $ = _getCashModuleStorage();
-
-        uint256 amountInUsd = getPendingCashbackForToken(user, token);
-
-        if (amountInUsd > 0) {
-            try $.cashbackDispatcher.clearPendingCashback(user, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
-                if (paid) {
-                    $.cashEventEmitter.emitPendingCashbackClearedEvent(user, token, cashbackAmountInToken, amountInUsd);
-                    delete $.pendingCashbackForTokenInUsd[user][token];
-                }
-            } catch {}
-        }
-    }
-
-    /**
-     * @notice Processes cashback for a spending transaction
-     * @dev Calculates and distributes cashback 
-     * @param $ Storage reference to the CashModuleStorage
-     * @param cashbacks Array of Cashback struct 
-     */
-    function _cashback(CashModuleStorage storage $, address safe, uint256 spendAmount, Cashback[] calldata cashbacks) internal {
-        uint256 len = cashbacks.length;
-        
-        for (uint256 i = 0; i < len; ) {
-            address to = cashbacks[i].to;
-            if (to == address(0)) continue;
-            CashbackTokens[] memory cashbackTokens = cashbacks[i].cashbackTokens;
-
-            for(uint256 j = 0; j < cashbackTokens.length; ) {
-                address token = cashbackTokens[j].token;
-                _retrievePendingCashback(to, token);
-                
-                uint256 amountInUsd = cashbackTokens[j].amountInUsd;
-                $.safeCashConfig[to].totalCashbackEarnedInUsd += amountInUsd;
-                
-                if (amountInUsd != 0) {
-                    try $.cashbackDispatcher.cashback(to, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
-                        if (!paid) $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
-                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, cashbackAmountInToken, amountInUsd, cashbackTokens[j].cashbackType, paid);
-                    } catch {
-                        $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
-                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, 0, amountInUsd, cashbackTokens[j].cashbackType, false);
-                    }
-                }
-
-                unchecked {
-                    ++j;
-                }
-            }
-
-            unchecked {
-                ++i;
-            }
-        }
-    }
-
-    /**
-     * @notice Repays borrowed tokens
-     * @dev Only callable by EtherFi wallet for valid EtherFi Safe addresses
-     * @param safe Address of the EtherFi Safe
-     * @param token Address of the token to repay
-     * @param amountInUsd Amount to repay in USD
-     * @custom:throws OnlyBorrowToken if token is not a valid borrow token
-     */
-    function repay(address safe, address token, uint256 amountInUsd) public whenNotPaused nonReentrant onlyEtherFiWallet onlyEtherFiSafe(safe) {
-        IDebtManager debtManager = getDebtManager();
-        if (!_isBorrowToken(debtManager, token)) revert OnlyBorrowToken();
-        _repay(safe, debtManager, token, amountInUsd);
-    }
-
-    /**
-     * @dev Internal function to execute the repayment transaction
-     * @param safe Address of the EtherFi Safe
-     * @param debtManager Reference to the debt manager contract
-     * @param token Address of the token to repay
-     * @param amountInUsd Amount to repay in USD
-     * @custom:throws AmountZero if the converted amount is zero
-     */
-    function _repay(address safe, IDebtManager debtManager, address token, uint256 amountInUsd) internal {
-        uint256 amount = IDebtManager(debtManager).convertUsdToCollateralToken(token, amountInUsd);
-        if (amount == 0) revert AmountZero();
-        _cancelWithdrawalRequestIfNecessary(safe, token, amount);
-
-        address[] memory to = new address[](3);
-        bytes[] memory data = new bytes[](3);
-        uint256[] memory values = new uint256[](3);
-
-        to[0] = token;
-        to[1] = address(debtManager);
-        to[2] = token;
-
-        data[0] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), amount);
-        data[1] = abi.encodeWithSelector(IDebtManager.repay.selector, safe, token, amount);
-        data[2] = abi.encodeWithSelector(IERC20.approve.selector, address(debtManager), 0);
-
-        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
-        _getCashModuleStorage().cashEventEmitter.emitRepayDebtManager(safe, token, amount, amountInUsd);
     }
 
     /**

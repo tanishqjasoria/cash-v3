@@ -390,10 +390,12 @@ contract CashLens is UpgradeableProxy {
         for (uint256 i = 0; i < len;) {
             address token = tokens[i];
             if (!debtManager.isBorrowToken(token)) revert NotABorrowToken();
-            
-            effectiveBalances[i] = IERC20(token).balanceOf(safe) - getPendingWithdrawalAmount(safe, token);
-            
-            if (effectiveBalances[i] > 0) {  
+
+            uint256 _bal = IERC20(token).balanceOf(safe);
+            uint256 _res = getPendingWithdrawalAmount(safe, token) + cashModule.getDebitHoldReservation(safe, token);
+            effectiveBalances[i] = _res > _bal ? 0 : _bal - _res;
+
+            if (effectiveBalances[i] > 0) {
                 tokenValuesInUsd[i] = debtManager.convertCollateralTokenToUsd(token, effectiveBalances[i]);
                 totalValueInUsd += tokenValuesInUsd[i];
             }
@@ -541,9 +543,8 @@ contract CashLens is UpgradeableProxy {
 
         if (!debtManager.isCollateralToken(token)) revert NotACollateralToken();
         uint256 balance = IERC20(token).balanceOf(safe);
-        uint256 pendingWithdrawalAmount = getPendingWithdrawalAmount(safe, token);
-
-        return balance - pendingWithdrawalAmount;
+        uint256 reserved = getPendingWithdrawalAmount(safe, token) + cashModule.getDebitHoldReservation(safe, token);
+        return reserved > balance ? 0 : balance - reserved;
     }
 
     /**
@@ -560,14 +561,12 @@ contract CashLens is UpgradeableProxy {
         uint256 m = 0;
         for (uint256 i = 0; i < len;) {
             uint256 balance = IERC20(collateralTokens[i]).balanceOf(safe);
-            uint256 pendingWithdrawalAmount = getPendingWithdrawalAmount(safe, collateralTokens[i]);
-            if (balance != 0) {
-                balance = balance - pendingWithdrawalAmount;
-                if (balance != 0) {
-                    tokenAmounts[m] = IDebtManager.TokenData({ token: collateralTokens[i], amount: balance });
-                    unchecked {
-                        ++m;
-                    }
+            uint256 reserved = getPendingWithdrawalAmount(safe, collateralTokens[i]) + cashModule.getDebitHoldReservation(safe, collateralTokens[i]);
+            uint256 effective = reserved > balance ? 0 : balance - reserved;
+            if (effective != 0) {
+                tokenAmounts[m] = IDebtManager.TokenData({ token: collateralTokens[i], amount: effective });
+                unchecked {
+                    ++m;
                 }
             }
             unchecked {
@@ -638,10 +637,10 @@ contract CashLens is UpgradeableProxy {
         
         for (uint256 i = 0; i < len;) {
             uint256 balance = IERC20(collateralTokens[i]).balanceOf(safe);
-            uint256 pendingWithdrawalAmount = _getPendingWithdrawalAmount(safeData, collateralTokens[i]);
-            
+
             if (balance != 0) {
-                balance = balance - pendingWithdrawalAmount;
+                uint256 reserved = _getPendingWithdrawalAmount(safeData, collateralTokens[i]) + cashModule.getDebitHoldReservation(safe, collateralTokens[i]);
+                balance = reserved > balance ? 0 : balance - reserved;
 
                 if (mode == Mode.Debit) {
     

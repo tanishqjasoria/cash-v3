@@ -27,20 +27,20 @@ abstract contract ModuleCheckBalance is Constants {
     }
 
     /**
-     * @notice Returns the available amount for an asset for a safe (balance - pendingWithdrawal)
+     * @notice Returns the available amount for an asset for a safe (balance - pendingWithdrawal - debitHoldReservation)
      * @param safe The Safe address to query
      * @param asset Address of the asset
-     * @return Available amount (balance - pendingWithdrawal)
+     * @return Available amount, clamped to 0 (balance - pendingWithdrawal - debitHoldReservation)
      */
     function _getAvailableAmount(address safe, address asset) internal view returns (uint256) {
-        uint256 pendingWithdrawalAmount = cashModule.getPendingWithdrawalAmount(safe, asset);
+        uint256 reserved = cashModule.getPendingWithdrawalAmount(safe, asset) + cashModule.getDebitHoldReservation(safe, asset);
         uint256 balance;
         if (asset == ETH) balance = safe.balance;
         else balance = IERC20(asset).balanceOf(safe);
-        
-        if (pendingWithdrawalAmount > balance) return 0;
-        
-        return balance - pendingWithdrawalAmount;
+
+        if (reserved > balance) return 0;
+
+        return balance - reserved;
     }
 
     /**
