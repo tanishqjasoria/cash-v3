@@ -191,6 +191,42 @@ contract CashEventEmitter is UpgradeableProxy {
     event ModulesCanRequestWithdrawConfigured(address[] modules, bool[] shouldWhitelist);
 
     /**
+     * @notice Emitted when a pending hold is created for a card authorization
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param mode Operational mode captured at authorization
+     * @param tokens Array of token addresses reserved by the hold
+     * @param amounts Array of token amounts reserved by the hold
+     * @param usdAmount USD value authorized by the hold
+     * @param expiry Absolute timestamp when the hold expires
+     */
+    event HoldCreated(address indexed safe, bytes32 indexed authId, Mode mode, address[] tokens, uint256[] amounts, uint256 usdAmount, uint64 expiry);
+
+    /**
+     * @notice Emitted when a pending hold's authorized USD value is updated
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param newUsdAmount New USD value authorized by the hold
+     */
+    event HoldUpdated(address indexed safe, bytes32 indexed authId, uint256 newUsdAmount);
+
+    /**
+     * @notice Emitted when a pending hold is completed and settled
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param txId Transaction identifier of the settlement
+     * @param finalUsd Final settled USD value
+     */
+    event HoldCompleted(address indexed safe, bytes32 indexed authId, bytes32 txId, uint256 finalUsd);
+
+    /**
+     * @notice Emitted when a pending hold is released without settlement
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     */
+    event HoldReleased(address indexed safe, bytes32 indexed authId);
+
+    /**
      * @notice Emits the ModulesCanRequestWithdrawConfigured event
      * @dev Can only be called by the Cash Module
      * @param modules Array of module addresses that can request withdrawals
@@ -198,6 +234,54 @@ contract CashEventEmitter is UpgradeableProxy {
      */
     function emitModulesCanRequestWithdrawConfigured(address[] calldata modules, bool[] calldata shouldWhitelist) external onlyCashModule {
         emit ModulesCanRequestWithdrawConfigured(modules, shouldWhitelist);
+    }
+
+    /**
+     * @notice Emits the HoldCreated event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param mode Operational mode captured at authorization
+     * @param tokens Array of token addresses reserved by the hold
+     * @param amounts Array of token amounts reserved by the hold
+     * @param usdAmount USD value authorized by the hold
+     * @param expiry Absolute timestamp when the hold expires
+     */
+    function emitHoldCreated(address safe, bytes32 authId, Mode mode, address[] memory tokens, uint256[] memory amounts, uint256 usdAmount, uint64 expiry) external onlyCashModule {
+        emit HoldCreated(safe, authId, mode, tokens, amounts, usdAmount, expiry);
+    }
+
+    /**
+     * @notice Emits the HoldUpdated event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param newUsdAmount New USD value authorized by the hold
+     */
+    function emitHoldUpdated(address safe, bytes32 authId, uint256 newUsdAmount) external onlyCashModule {
+        emit HoldUpdated(safe, authId, newUsdAmount);
+    }
+
+    /**
+     * @notice Emits the HoldCompleted event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     * @param txId Transaction identifier of the settlement
+     * @param finalUsd Final settled USD value
+     */
+    function emitHoldCompleted(address safe, bytes32 authId, bytes32 txId, uint256 finalUsd) external onlyCashModule {
+        emit HoldCompleted(safe, authId, txId, finalUsd);
+    }
+
+    /**
+     * @notice Emits the HoldReleased event
+     * @dev Can only be called by the Cash Module
+     * @param safe Address of the safe the hold belongs to
+     * @param authId Authorization identifier for the hold
+     */
+    function emitHoldReleased(address safe, bytes32 authId) external onlyCashModule {
+        emit HoldReleased(safe, authId);
     }
 
     /**
