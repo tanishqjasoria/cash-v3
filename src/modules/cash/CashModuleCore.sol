@@ -168,17 +168,6 @@ contract CashModuleCore is CashModuleStorageContract {
             mstore(data, m)
         }
     }
- 
-    /**
-     * @notice Gets the pending cashback amount for an account in USD for a specific token
-     * @dev Returns the amount of cashback waiting to be claimed
-     * @param account Address of the account (safe or spender)
-     * @param token Address of tokens for cashback
-     * @return Pending cashback amount in USD for the token
-     */
-    function getPendingCashbackForToken(address account, address token) public view returns (uint256) {
-        return _getCashModuleStorage().pendingCashbackForTokenInUsd[account][token];
-    }
 
     /**
      * @notice Gets the settlement dispatcher address
@@ -426,7 +415,7 @@ contract CashModuleCore is CashModuleStorageContract {
             _cancelWithdrawalRequestIfNecessary(safe, tokens[i], amounts[i]);
         }
 
-        _spendDebit(safe, binSponsor, tokens, amounts);
+        _executeDebitTransfers(safe, binSponsor, tokens, amounts);
 
         $.cashEventEmitter.emitSpend(safe, txId, binSponsor, tokens, amounts, amountsInUsd, totalSpendingInUsd, Mode.Debit);
         
@@ -439,22 +428,6 @@ contract CashModuleCore is CashModuleStorageContract {
         }
     }
 
-    function _spendDebit(address safe, BinSponsor binSponsor,  address[] calldata tokens, uint256[] memory amounts) internal {
-        // Execute transfers to settlement dispatcher for all tokens
-        address[] memory to = new address[](tokens.length);
-        bytes[] memory data = new bytes[](tokens.length);
-        uint256[] memory values = new uint256[](tokens.length);
-        
-        address settlementDispatcher = getSettlementDispatcher(binSponsor);
-        
-        for (uint256 i = 0; i < tokens.length; i++) {
-            to[i] = tokens[i];
-            data[i] = abi.encodeWithSelector(IERC20.transfer.selector, settlementDispatcher, amounts[i]);
-            values[i] = 0;
-        }
-        IEtherFiSafe(safe).execTransactionFromModule(to, values, data);
-    }
-    
     /**
      * @notice Clears pending cashback for users
      * @param users Addresses of users to clear the pending cashback for
@@ -473,69 +446,6 @@ contract CashModuleCore is CashModuleStorageContract {
                 if (tokens[j] == address(0)) revert InvalidInput();
                 
                 _retrievePendingCashback(users[i], tokens[j]);
-                unchecked {
-                    ++j;
-                }
-            }
-
-            unchecked {
-                ++i;
-            }
-        }
-    }
-
-    /**
-     * @notice Attempts to retrieve pending cashback for a user
-     * @dev Calls the cashback dispatcher to clear pending cashback and updates storage if successful
-     * @param user Address of the user who may have pending cashback
-     * @param token Address of the cashback token
-     */
-    function _retrievePendingCashback(address user, address token) internal {
-        CashModuleStorage storage $ = _getCashModuleStorage();
-
-        uint256 amountInUsd = getPendingCashbackForToken(user, token);
-
-        if (amountInUsd > 0) {
-            try $.cashbackDispatcher.clearPendingCashback(user, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
-                if (paid) {
-                    $.cashEventEmitter.emitPendingCashbackClearedEvent(user, token, cashbackAmountInToken, amountInUsd);
-                    delete $.pendingCashbackForTokenInUsd[user][token];
-                }
-            } catch {}
-        }
-    }
-
-    /**
-     * @notice Processes cashback for a spending transaction
-     * @dev Calculates and distributes cashback 
-     * @param $ Storage reference to the CashModuleStorage
-     * @param cashbacks Array of Cashback struct 
-     */
-    function _cashback(CashModuleStorage storage $, address safe, uint256 spendAmount, Cashback[] calldata cashbacks) internal {
-        uint256 len = cashbacks.length;
-        
-        for (uint256 i = 0; i < len; ) {
-            address to = cashbacks[i].to;
-            if (to == address(0)) continue;
-            CashbackTokens[] memory cashbackTokens = cashbacks[i].cashbackTokens;
-
-            for(uint256 j = 0; j < cashbackTokens.length; ) {
-                address token = cashbackTokens[j].token;
-                _retrievePendingCashback(to, token);
-                
-                uint256 amountInUsd = cashbackTokens[j].amountInUsd;
-                $.safeCashConfig[to].totalCashbackEarnedInUsd += amountInUsd;
-                
-                if (amountInUsd != 0) {
-                    try $.cashbackDispatcher.cashback(to, token, amountInUsd) returns (uint256 cashbackAmountInToken, bool paid) {
-                        if (!paid) $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
-                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, cashbackAmountInToken, amountInUsd, cashbackTokens[j].cashbackType, paid);
-                    } catch {
-                        $.pendingCashbackForTokenInUsd[to][token] += amountInUsd;
-                        $.cashEventEmitter.emitCashbackEvent(safe, spendAmount, to, token, 0, amountInUsd, cashbackTokens[j].cashbackType, false);
-                    }
-                }
-
                 unchecked {
                     ++j;
                 }
