@@ -524,6 +524,57 @@ contract PendingHoldsTest is CashModuleTestSetup {
         assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
     }
 
+    // ===== Task 6.2: captured-mode settlement is independent of the safe's current mode =====
+
+    // Credit-authorized hold borrows at completion even though the safe switched to Debit.
+    function test_completeHold_creditCaptured_settlesAfterSwitchToDebit() public {
+        _enterCreditWithCapacity();
+        bytes32 auth = keccak256("sw-c2d");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Credit, _oneAddr(address(usdc)), _oneUint(100e6));
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 100e6);
+
+        // Switch the safe to Debit AFTER the credit hold is placed.
+        _setMode(Mode.Debit);
+        vm.warp(cashModule.incomingModeStartTime(address(safe)) + 1);
+        assertEq(uint8(cashModule.getMode(address(safe))), uint8(Mode.Debit));
+
+        (, uint256 debtBefore) = debtManager.borrowingOf(address(safe));
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("sw-c2d-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+
+        // Settled in CAPTURED Credit mode: a borrow happened despite the safe now being in Debit.
+        (, uint256 debtAfter) = debtManager.borrowingOf(address(safe));
+        assertApproxEqAbs(debtAfter - debtBefore, 100e6, 1e3);
+        assertEq(cashModule.getCreditHeldUsd(address(safe)), 0);
+        assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
+
+    // Debit-authorized hold transfers tokens at completion even though the safe switched to Credit.
+    function test_completeHold_debitCaptured_settlesAfterSwitchToCredit() public {
+        deal(address(usdc), address(safe), 1000e6);
+        uint256 dispBefore = usdc.balanceOf(address(settlementDispatcherReap));
+        bytes32 auth = keccak256("sw-d2c");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        uint256 tokenAmt = debtManager.convertUsdToCollateralToken(address(usdc), 100e6);
+
+        // Switch the safe to Credit AFTER the debit hold is placed.
+        _setMode(Mode.Credit);
+        vm.warp(cashModule.incomingModeStartTime(address(safe)) + 1);
+        assertEq(uint8(cashModule.getMode(address(safe))), uint8(Mode.Credit));
+
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("sw-d2c-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+
+        // Settled in CAPTURED Debit mode: tokens were transferred to the dispatcher (no borrow), despite Credit now.
+        assertEq(usdc.balanceOf(address(settlementDispatcherReap)), dispBefore + tokenAmt);
+        assertEq(cashModule.getDebitHoldReservation(address(safe), address(usdc)), 0);
+        (, uint256 debt) = debtManager.borrowingOf(address(safe));
+        assertEq(debt, 0); // captured DEBIT settle must NOT create debt
+        assertEq(uint8(cashModule.getHold(auth).status), uint8(HoldStatus.Completed));
+    }
+
     // ===== Task 6.1: O(1) aggregates always equal the Σ over currently-active holds =====
 
     function test_invariant_aggregatesMatchActiveSum_lifecycle() public {
