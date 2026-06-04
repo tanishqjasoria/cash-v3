@@ -256,7 +256,11 @@ contract CashModuleHolds is CashModuleStorageContract {
         if (tokens.length != amountsInUsd.length || tokens.length == 0) revert ArrayLengthMismatch();
         if ($.safeCashConfig[safe].transactionCleared[txId]) revert TransactionAlreadyCleared();
         mode = h.mode;
-        if (mode == Mode.Credit && tokens.length > 1) revert OnlyOneTokenAllowedInCreditMode();
+        if (mode == Mode.Credit) {
+            if (tokens.length > 1) revert OnlyOneTokenAllowedInCreditMode();
+        } else if (tokens.length > 1) {
+            tokens.checkDuplicates();
+        }
     }
 
     /// @dev Sums a calldata USD array.

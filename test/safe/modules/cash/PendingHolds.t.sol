@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import { ICashModule, Mode, BinSponsor, Cashback } from "../../../../src/interfaces/ICashModule.sol";
 import { IPendingHolds, Hold, HoldStatus } from "../../../../src/interfaces/IPendingHolds.sol";
+import { ArrayDeDupLib } from "../../../../src/libraries/ArrayDeDupLib.sol";
 import { CashVerificationLib } from "../../../../src/libraries/CashVerificationLib.sol";
 import { SpendingLimitLib } from "../../../../src/libraries/SpendingLimitLib.sol";
 import { CashModuleTestSetup, MessageHashUtils } from "./CashModuleTestSetup.t.sol";
@@ -413,6 +414,20 @@ contract PendingHoldsTest is CashModuleTestSetup {
         vm.prank(etherFiWallet);
         vm.expectRevert(IPendingHolds.HoldAlreadyResolved.selector);
         IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("g2-tx"), BinSponsor.Reap, _oneAddr(address(usdc)), _oneUint(100e6), _noCb());
+    }
+
+    function test_completeHold_debit_revertsOnDuplicateTokens() public {
+        deal(address(usdc), address(safe), 1000e6);
+        bytes32 auth = keccak256("dup");
+        vm.prank(etherFiWallet);
+        IPendingHolds(address(cashModule)).createHold(address(safe), auth, Mode.Debit, _oneAddr(address(usdc)), _oneUint(100e6));
+        address[] memory toks = new address[](2);
+        toks[0] = address(usdc); toks[1] = address(usdc);
+        uint256[] memory amts = new uint256[](2);
+        amts[0] = 100e6; amts[1] = 100e6;
+        vm.prank(etherFiWallet);
+        vm.expectRevert(ArrayDeDupLib.DuplicateElementFound.selector);
+        IPendingHolds(address(cashModule)).completeHold(address(safe), auth, keccak256("dup-tx"), BinSponsor.Reap, toks, amts, _noCb());
     }
 
     function test_completeHold_revertsOnReusedTxId() public {
