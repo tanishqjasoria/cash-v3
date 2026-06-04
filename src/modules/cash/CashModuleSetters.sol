@@ -17,6 +17,7 @@ import { SpendingLimit, SpendingLimitLib } from "../../libraries/SpendingLimitLi
 import { UpgradeableProxy } from "../../utils/UpgradeableProxy.sol";
 import { ModuleBase } from "../ModuleBase.sol";
 import { CashModuleStorageContract } from "./CashModuleStorageContract.sol";
+import { CashModuleHolds } from "./CashModuleHolds.sol";
 import { EnumerableAddressWhitelistLib } from "../../libraries/EnumerableAddressWhitelistLib.sol";
 
 
@@ -25,12 +26,12 @@ import { EnumerableAddressWhitelistLib } from "../../libraries/EnumerableAddress
  * @notice Cash features for EtherFi Safe accounts
  * @author ether.fi
  */
-contract CashModuleSetters is CashModuleStorageContract {
+contract CashModuleSetters is CashModuleHolds {
     using EnumerableSetLib for EnumerableSetLib.AddressSet;
     using SpendingLimitLib for SpendingLimit;
     using ArrayDeDupLib for address[];
 
-    constructor(address _etherFiDataProvider) CashModuleStorageContract(_etherFiDataProvider) { 
+    constructor(address _etherFiDataProvider) CashModuleHolds(_etherFiDataProvider) {
         _disableInitializers();
     }
 
